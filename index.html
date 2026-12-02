@@ -10439,6 +10439,243 @@ ${jobAnswers.map((a, n) => `Answer ${n + 1} (Job: ${a.label})${a.gap ? `\nGap it
 - Keep the specifics from the work history with it: tools, numbers, scope
 - Only for the same work described differently. Never use the posting's words for work the history doesn't show. Never swap one tool, product, certification, job title or employer name for another, even a comparable one (HubSpot stays HubSpot when the posting asks for Salesforce)`;
 
+        // PROD-70: the experience writers return bullets per role as JSON. Code writes the
+        // experience heading, every role header and the bullet caps, so those readiness checks
+        // can't miss. Verbs and summary length are checked in code and fixed once if needed.
+        const BULLET_JSON_FORMAT = `OUTPUT FORMAT:
+Return ONLY valid JSON, with no code fences and no other text. One entry per role, using the role numbers above. Bullet text only: no bullet symbols, dashes or numbering.
+
+EXAMPLE (shows the shape only. Never copy its content):
+{"roles": [
+  {"role": 1, "bullets": ["Redesign bed assignment and discharge timing, cutting average ER boarding time from 6 hours to 3.5", "Train 40 charge nurses on the new discharge workflow"]},
+  {"role": 2, "bullets": ["Rolled out a staffing system across 12 nursing units, cutting overtime costs 18%"]}
+]}`;
+
+        // Calls a bullet writer and returns its roles array. One retry if the JSON can't be read.
+        async function _callBulletWriter(prompt, label) {
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                const response = await callClaudeAPI(prompt, label);
+                try {
+                    const parsed = JSON.parse(String(response || '').replace(/```json|```/g, '').trim());
+                    if (parsed && Array.isArray(parsed.roles)) return parsed.roles;
+                } catch (e) { /* retried below */ }
+                console.warn(`PROD-70: ${label} returned unreadable JSON (attempt ${attempt} of 2)`);
+            }
+            throw new Error('The experience section could not be written');
+        }
+
+        const _MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+        // "Jan 2025" / "01/2025" → "January 2025"; "2025" stays "2025"; blank end or Present → "Present".
+        // Anything unreadable is shown as the user wrote it.
+        function _formatRoleDate(s, isEnd) {
+            const t = String(s || '').trim();
+            if (!t) return isEnd ? 'Present' : '';
+            if (/^(present|current|now)$/i.test(t)) return 'Present';
+            if (/^(?:19|20)\d{2}$/.test(t)) return t;
+            const v = _expDateValue(t, isEnd);
+            if (isNaN(v) || !isFinite(v)) return t;
+            const d = new Date(v);
+            return `${_MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+        }
+
+        // Two-line role header: **Title**, then Company | Dates. No location: the role array has none.
+        function _roleHeaderLines(r) {
+            const title = String(r.title || '').replace(/\*/g, '').trim();
+            const company = String(r.company || '').replace(/\*/g, '').trim();
+            const start = _formatRoleDate(r.startDate, false);
+            const end = _formatRoleDate(r.endDate, true);
+            const dates = start ? `${start} – ${end}` : (String(r.endDate || '').trim() ? end : '');
+            const lines = [];
+            const boldLine = title || company;
+            if (boldLine) lines.push(`**${boldLine}**`);
+            const detail = [title ? company : '', dates].filter(Boolean).join(' | ');
+            if (detail) lines.push(detail);
+            return lines;
+        }
+
+        function _cleanBullet(b) {
+            return String(b || '').replace(/^\s*[-•*]\s*/, '').replace(/\s+/g, ' ').trim();
+        }
+
+        // One bullet array per role, in role order, capped at max. Roles the writer skipped get [].
+        function _bulletsByRole(roles, sets, max) {
+            const list = Array.isArray(sets) ? sets : [];
+            return roles.map((r, i) => {
+                const set = list.find(s => parseInt(s && s.role, 10) === i + 1);
+                return (Array.isArray(set && set.bullets) ? set.bullets : [])
+                    .map(_cleanBullet).filter(Boolean).slice(0, max);
+            });
+        }
+
+        // Every role gets its header, even with no bullets, so no role disappears.
+        function _renderExperienceRoles(roles, bulletSets) {
+            return roles.map((r, i) => [..._roleHeaderLines(r), ...(bulletSets[i] || []).map(b => `- ${b}`)].join('\n'))
+                .filter(Boolean).join('\n\n');
+        }
+
+        // Same verb in any tense gives the same key: Build/Built/Builds, Manage/Managed, Lead/Led.
+        const _IRREGULAR_VERBS = { led: 'lead', built: 'build', rebuilt: 'rebuild', ran: 'run', wrote: 'write', rewrote: 'rewrite',
+            made: 'make', grew: 'grow', began: 'begin', taught: 'teach', brought: 'bring', sold: 'sell', won: 'win', held: 'hold',
+            kept: 'keep', sent: 'send', spent: 'spend', drew: 'draw', chose: 'choose', found: 'find', gave: 'give', took: 'take',
+            undertook: 'undertake', met: 'meet', saw: 'see', oversaw: 'oversee', thought: 'think', understood: 'understand',
+            paid: 'pay', laid: 'lay' };
+        function _verbKey(word) {
+            let w = String(word || '').toLowerCase().replace(/[^a-z]/g, '');
+            if (!w) return '';
+            if (_IRREGULAR_VERBS[w]) w = _IRREGULAR_VERBS[w];
+            let stem = w;
+            if (/ie[sd]$/.test(stem)) stem = stem.slice(0, -3) + 'y';
+            else if (/ed$/.test(stem)) stem = stem.slice(0, -2);
+            else if (/es$/.test(stem)) stem = stem.slice(0, -2);
+            else if (/[^s]s$/.test(stem)) stem = stem.slice(0, -1);
+            if (stem.length < 2) return w;
+            return stem.replace(/e$/, '').replace(/([b-df-hj-np-tv-z])\1$/, '$1');
+        }
+        function _openingWord(b) { return (String(b || '').match(/^[A-Za-z][A-Za-z-]*/) || [''])[0]; }
+        function _repeatedVerbBullets(bulletSets) {
+            const seen = new Set(), dups = [];
+            bulletSets.forEach((bs, ri) => (bs || []).forEach((b, bi) => {
+                const k = _verbKey(_openingWord(b));
+                if (!k) return;
+                if (seen.has(k)) dups.push({ ri, bi }); else seen.add(k);
+            }));
+            return dups;
+        }
+
+        // bulletSets: bullets per role in resume order (changed in place). isCurrent: per role.
+        async function _fixRepeatedVerbs(bulletSets, isCurrent) {
+            const dups = _repeatedVerbBullets(bulletSets);
+            if (!dups.length) return;
+            const used = [...new Set(bulletSets.flat().map(_openingWord).filter(Boolean))];
+            const items = dups.map((d, i) => `${i + 1}. (${isCurrent[d.ri] ? 'present' : 'past'} tense) ${bulletSets[d.ri][d.bi]}`);
+            const prompt = `These resume bullets start with a verb that another bullet in the same resume already uses. Rewrite only the opening of each one so it starts with a different action verb.
+
+VERBS ALREADY USED (do not start any bullet with these, in any tense): ${used.join(', ')}
+
+BULLETS:
+${items.join('\n')}
+
+RULES:
+- Keep every fact, number, tool and name exactly as written. Change only what's needed to open with a new verb
+- Use the tense shown for each bullet
+- No two rewritten bullets may start with the same verb
+- Never use "spearheaded", "orchestrated", "facilitated", "drove" or "championed"
+- No em dashes
+
+Return ONLY valid JSON, with no code fences:
+[{"id": 1, "bullet": "rewritten bullet"}]`;
+            try {
+                const response = await callClaudeAPI(prompt, 'Vary repeated verbs.');
+                const parsed = JSON.parse(String(response || '').replace(/```json|```/g, '').trim());
+                (Array.isArray(parsed) ? parsed : []).forEach(p => {
+                    const d = dups[parseInt(p && p.id, 10) - 1];
+                    const text = _cleanBullet(p && p.bullet);
+                    if (d && text) bulletSets[d.ri][d.bi] = text;
+                });
+            } catch (e) {
+                console.warn('PROD-70: verb fix failed, keeping the original bullets', e);
+            }
+            const left = _repeatedVerbBullets(bulletSets).length;
+            if (left) console.warn(`PROD-70: ${left} repeated opening verb(s) remain after one fix attempt`);
+        }
+
+        // Sentence and word counts for a summary. ok = 3 sentences or fewer, none over 25 words.
+        function _summaryLengthCheck(text) {
+            const sentences = String(text || '').replace(/\s+/g, ' ').trim()
+                .replace(/([.!?])\s+(?=["“(]?[A-Z0-9])/g, '$1\u0000').split('\u0000')
+                .map(s => s.trim()).filter(Boolean);
+            const words = sentences.map(s => s.split(' ').filter(Boolean).length);
+            return { sentences: sentences.length, ok: sentences.length <= 3 && words.every(n => n <= 25) };
+        }
+
+        // Line range of a section's body: from after its heading to the next heading or --- line.
+        function _sectionRange(lines, headingRe) {
+            const h = lines.findIndex(l => /^#{1,6}\s/.test(l.trim()) && headingRe.test(l));
+            if (h < 0) return null;
+            let end = h + 1;
+            while (end < lines.length && !/^(#{1,6}\s|[-*_]{3,}\s*$)/.test(lines[end].trim())) end++;
+            return { h, start: h + 1, end };
+        }
+
+        // Shortens the Professional Summary once if it runs long. Keeps the original unless the rewrite passes.
+        async function _fixSummaryLength(summaryMd) {
+            const lines = String(summaryMd || '').split('\n');
+            const range = _sectionRange(lines, /summary/i);
+            if (!range) return summaryMd;
+            const body = lines.slice(range.start, range.end).join(' ').replace(/\s+/g, ' ').trim();
+            if (!body || _summaryLengthCheck(body).ok) return summaryMd;
+            const prompt = `Shorten this resume summary to 2 or 3 sentences, with no sentence over 25 words.
+
+SUMMARY:
+${body}
+
+RULES:
+- Use only facts already in the summary. Never add one
+- Keep the first sentence's job title and any years figure exactly as written
+- Keep the strongest achievements and their numbers. Drop the weakest detail if you need room
+- One idea per sentence. Write without pronouns
+- No em dashes
+
+Return only the rewritten summary text, with no heading, quotes or notes.`;
+            let rewrite = '';
+            try {
+                rewrite = String(await callClaudeAPI(prompt, 'Shorten summary.') || '').replace(/\s+/g, ' ').trim();
+            } catch (e) {
+                console.warn('PROD-70: summary fix failed, keeping the original', e);
+            }
+            if (!rewrite || /#|^(here|sure)\b/i.test(rewrite) || !_summaryLengthCheck(rewrite).ok) {
+                console.warn('PROD-70: summary still over length after one fix attempt');
+                return summaryMd;
+            }
+            return [...lines.slice(0, range.start), '', rewrite, '', ...lines.slice(range.end)].join('\n').replace(/\n{3,}/g, '\n\n');
+        }
+
+        // Core Competencies: at most 15 skills in at most 4 groups, kept in the writer's order (PROD-67's rule).
+        function _capCompetencies(md, maxSkills = 15, maxGroups = 4) {
+            const lines = String(md || '').split('\n');
+            const range = _sectionRange(lines, /competenc|skills/i);
+            if (!range) return md;
+            const groups = [];
+            let cur = null;
+            for (const raw of lines.slice(range.start, range.end)) {
+                const t = raw.trim();
+                if (!t) continue;
+                const g = t.match(/^\*\*([^*]+)\*\*:?$/);
+                if (g) { cur = { name: g[1].trim(), skills: [] }; groups.push(cur); continue; }
+                if (!cur) { cur = { name: '', skills: [] }; groups.push(cur); }
+                cur.skills.push(...t.replace(/^[-•*]\s+/, '').split('|').map(s => s.trim()).filter(Boolean));
+            }
+            const total = groups.reduce((n, g) => n + g.skills.length, 0);
+            if (groups.length <= maxGroups && total <= maxSkills) return md;
+            let left = maxSkills;
+            const kept = groups.slice(0, maxGroups).map(g => {
+                const skills = g.skills.slice(0, Math.max(left, 0));
+                left -= skills.length;
+                return { name: g.name, skills };
+            }).filter(g => g.skills.length);
+            const body = kept.map(g => (g.name ? `**${g.name}**\n` : '') + g.skills.join(' | ')).join('\n\n');
+            return [...lines.slice(0, range.start), '', body, '', ...lines.slice(range.end)].join('\n').replace(/\n{3,}/g, '\n\n');
+        }
+
+        // Standard section headings, whatever wording or level the writer used.
+        const _STANDARD_HEADINGS = [
+            [/summary/i, 'Professional Summary'],
+            [/competenc|skills/i, 'Core Competencies'],
+            [/experience|employment|work history/i, 'PROFESSIONAL EXPERIENCE'],
+            [/^education/i, 'EDUCATION'],
+            [/certific/i, 'CERTIFICATIONS'],
+            [/project/i, 'PROJECTS']
+        ];
+        function _normalizeHeadings(md) {
+            return String(md || '').split('\n').map(line => {
+                const m = line.trim().match(/^#{1,6}\s+(.+?)\s*#*$/);
+                if (!m) return line;
+                const name = m[1].replace(/\*/g, '').trim();
+                const hit = _STANDARD_HEADINGS.find(([re]) => re.test(name));
+                return hit ? `## ${hit[1]}` : line;
+            }).join('\n');
+        }
+
         function formatQualificationsForResume(analysis) {
             const lines = [];
             for (const [label, bucket] of [['Required', analysis.requiredQuals], ['Preferred', analysis.preferredQuals]]) {
@@ -10587,9 +10824,9 @@ Format your response in markdown with contact header first, then summary, then c
 
         // CHUNK 2: Recent Professional Experience
         async function generateRecentExperience(experience, jobInfo) {
-            const experienceText = JSON.stringify(experience, null, 2);
+            const experienceText = JSON.stringify(experience.map((r, i) => ({ role: i + 1, ...r })), null, 2);
             
-            const prompt = `Generate professional experience section for RECENT ROLES ONLY (last 2-3 jobs).
+            const prompt = `Write the resume bullets for each RECENT ROLE below. Each role has a "role" number.
 
 RECENT WORK HISTORY:
 ${experienceText}
@@ -10628,11 +10865,9 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
    - Use actual tool/system names from the work history
    - Be 1-2 lines maximum
 
-4. FORMAT — ROLE HEADER (use this EXACT structure for every role, no exceptions):
-   - Line 1: the job title only, in bold. Example: **Senior Operations Program Manager**
-   - Line 2: Company | Location | Dates, separated by pipes, NOT bold. Example: Self Financial | Remote | January 2025 – Present
-   - Always exactly these two lines per role, in this order (title line first, then company/location/dates line). Never put company or dates on the title line. Never place the header on a single combined line. Never italicize the header.
-   - Use exact company, location, title, and dates from the work history. Dates in "Month YYYY – Month YYYY" format (or "Month YYYY – Present").
+4. ORDER AND FORMAT:
+   - List each role's bullets with the one most relevant to the target job first
+   - Write bullet text only. MatchMentum adds the job title, company and dates itself, so never write them
    - Vary bullet lengths naturally (some 1 line, some 2 lines)
 
 5. BANNED WORDS/PHRASES:
@@ -10646,27 +10881,25 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
    - When in doubt about whether something was mentioned, leave it out
    - Truthfulness > Impressiveness
 
-Format your response in markdown. Use ## PROFESSIONAL EXPERIENCE as header. Do not include the word "markdown" in your response.
+${BULLET_JSON_FORMAT}
 
 CRITICAL — OUTPUT DISCIPLINE:
-- Output ONLY resume content. Never write notes, comments, explanations, or messages to the user.
+- Output ONLY the JSON. Never write notes, comments, explanations, or messages to the user.
 - Never remark on whether the work history has "sufficient detail," how many roles it contains, or what is missing. Do not ask the user to provide more information.
-- If a role has limited detail, write the bullets you can support from it and stop. Work with what exists; do not describe what does not.
-- Do not use blockquotes (>) or any "Note:"-style commentary. Your entire response is resume markdown and nothing else.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
+- If a role has limited detail, write the bullets you can support from it and stop. Work with what exists; do not describe what does not.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
 
 
-            const response = await callClaudeAPI(prompt, 'Generate recent experience.');
-            return response;
+            return _callBulletWriter(prompt, 'Generate recent experience.');
         }
 
         // CHUNK 3: Older Professional Experience
         async function generateOlderExperience(experience, jobInfo, usedVerbs = []) {
             if (!experience || experience.length === 0) {
-                return '';
+                return [];
             }
-            const experienceText = JSON.stringify(experience, null, 2);
+            const experienceText = JSON.stringify(experience.map((r, i) => ({ role: i + 1, ...r })), null, 2);
             
-            const prompt = `Generate professional experience for OLDER ROLES (beyond most recent 2-3).
+            const prompt = `Write the resume bullets for each OLDER ROLE below. Each role has a "role" number.
 
 OLDER WORK HISTORY:
 ${experienceText}
@@ -10704,21 +10937,20 @@ CRITICAL REQUIREMENTS:
    - Include quantified impact ONLY if the metric actually appears in the work history — never estimate or invent one
    - A bullet that restates the basic function of the job ("Responsible for daily operations", "Performed routine reviews") adds nothing — replace it with a specific detail or omit it
 
-4. FORMAT — ROLE HEADER (use this EXACT structure for every role, no exceptions):
-   - Line 1: the job title only, in bold. Example: **Senior Operations Program Manager**
-   - Line 2: Company | Location | Dates, separated by pipes, NOT bold. Example: Self Financial | Remote | January 2025 – Present
-   - Always exactly these two lines per role, in this order (title line first, then company/location/dates line). Never put company or dates on the title line. Never place the header on a single combined line. Never italicize the header.
-   - Use exact company, location, title, and dates from the work history. Dates in "Month YYYY – Month YYYY" format (or "Month YYYY – Present").
+4. ORDER AND FORMAT:
+   - List each role's bullets with the one most relevant to the target job first
+   - Write bullet text only. MatchMentum adds the job title, company and dates itself, so never write them
    - Use only information explicitly provided
 
 5. BANNED WORDS:
    - NO "spearheaded", "orchestrated", "facilitated", "drove", "championed"
 
-Format your response in markdown. Do not include the word "markdown" in your response. CRITICAL: Your only two valid responses are (1) properly formatted resume markdown, or (2) a completely empty string. If no older experience exists in the provided text, return exactly an empty string — nothing else. No explanation. No commentary. No description of what is or is not in the work history. If you cannot generate resume content from the text provided, return empty string and stop.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
+${BULLET_JSON_FORMAT}
+
+CRITICAL: Output ONLY the JSON. No explanation. No commentary. No description of what is or is not in the work history. If a role has too little detail for any bullet, give it an empty bullets list.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
 
 
-            const response = await callClaudeAPI(prompt, 'Generate older experience.');
-            return response;
+            return _callBulletWriter(prompt, 'Generate older experience.');
         }
 
         // CHUNK 4: Projects Section
@@ -11009,20 +11241,20 @@ Return ONLY valid JSON:
                 const recentRoles = filteredExperience.slice(0, 2);
                 const olderRoles = filteredExperience.slice(2);
 
-                // CHUNK 2: Recent Experience
+                // CHUNK 2: Recent Experience. PROD-70: the writer returns bullets; code writes the headers
                 updateResumeProgress('Generating recent work experience...', 35);
-                const recentExperienceSection = await generateRecentExperience(
+                const recentBullets = _bulletsByRole(recentRoles, await generateRecentExperience(
                     recentRoles,
                     jobInfo
-                );
+                ), 6);
                 
                 // CHUNK 3: Older Experience
                 updateResumeProgress('Generating work history...', 55);
-                const olderExperienceSection = await generateOlderExperience(
+                const olderBullets = _bulletsByRole(olderRoles, await generateOlderExperience(
                     olderRoles,
                     jobInfo,
-                    _bulletOpeningVerbs(recentExperienceSection)
-                );
+                    _bulletOpeningVerbs(_renderExperienceRoles(recentRoles, recentBullets))
+                ), 5);
                 
                 // CHUNK 4: Projects
                 updateResumeProgress('Adding projects and technical work...', 70);
@@ -11036,15 +11268,26 @@ Return ONLY valid JSON:
                     profileForResume.certifications
                 );
                 
+                // PROD-70: check what MatchMentum controls and fix it once before anyone sees the resume.
+                // These calls are part of this run, so no extra usage is counted.
+                updateResumeProgress('Checking your resume...', 92);
+                const allRoles = [...recentRoles, ...olderRoles];
+                const allBullets = [...recentBullets, ...olderBullets];
+                await _fixRepeatedVerbs(allBullets, allRoles.map(r => _expDateValue(r.endDate, true) === Infinity));
+                const checkedSummary = _capCompetencies(await _fixSummaryLength(summarySection));
+                const experienceSection = allRoles.length
+                    ? '## PROFESSIONAL EXPERIENCE\n\n' + _renderExperienceRoles(allRoles, allBullets)
+                    : '';
+
                 // Combine sections
                 updateResumeProgress('Finalizing resume...', 95);
-                const fullResume = combineResumeSections(
-                    summarySection,
-                    recentExperienceSection,
-                    olderExperienceSection,
+                const fullResume = _normalizeHeadings(combineResumeSections(
+                    checkedSummary,
+                    experienceSection,
+                    '',
                     projectsSection,
                     educationSection
-                );
+                ));
                 
                 // CHUNK 6: ATS Analysis
                 updateResumeProgress('Running readiness analysis...', 98);
