@@ -7587,6 +7587,38 @@
             }
         }
 
+        // PROD-72: the AI parser sometimes copies a resume's layout literally: dates in brackets
+        // after the title ("Claims Lead (2022 - Present)"), or the description run into the
+        // employer line ("Harbor Health: Lead a team of 6..."). Move each piece into its own field.
+        function _cleanParsedRole(job) {
+            let { title, company, startDate, endDate, description } = job;
+            const bracketDates = new RegExp('\\s*[(\\[]\\s*(' + _EXP_DATE_TOKEN + ')\\s*(?:[–—-]+|to)\\s*(' + _EXP_DATE_TOKEN + ')\\s*[)\\]]\\s*$', 'i');
+            if (!startDate && !endDate) {
+                for (const field of ['title', 'company']) {
+                    const value = field === 'title' ? title : company;
+                    const m = value.match(bracketDates);
+                    if (m) {
+                        startDate = m[1].trim();
+                        endDate = m[2].trim();
+                        if (field === 'title') title = value.slice(0, m.index).trim();
+                        else company = value.slice(0, m.index).trim();
+                        break;
+                    }
+                }
+            }
+            title = title.replace(/\s*,+$/, '');
+            // "Employer: long description" in the company field: keep the employer, move the rest.
+            if (company.length > 120) {
+                const colon = company.indexOf(':');
+                if (colon > 0 && colon <= 60) {
+                    const rest = company.slice(colon + 1).trim();
+                    company = company.slice(0, colon).trim();
+                    if (rest) description = description ? rest + '\n' + description : rest;
+                }
+            }
+            return { title, company, startDate, endDate, description };
+        }
+
         async function parseResumeText(text) {
             // Try AI parsing first
             try {
@@ -7641,6 +7673,19 @@ B.A. Communications, University of Texas, 2018
 Output:
 {"metadata": {"version": "2.0"}, "name": "Jordan Lee", "email": "jordan.lee@example.com", "phone": "555-010-0199", "location": "Austin, TX", "linkedin": "", "experience": [{"title": "Senior Account Manager", "company": "Brightline Software", "startDate": "March 2021", "endDate": "Present", "description": "- Grew a 40-account portfolio 28% year over year\\n- Led renewal talks for contracts worth 2.1M dollars"}, {"title": "Account Manager", "company": "Corvid Logistics", "startDate": "06/2018", "endDate": "02/2021", "description": "- Managed 25 mid-market accounts"}], "skills": "", "education": "B.A. Communications, University of Texas, 2018\\n- Graduated with honors", "certifications": "", "projects": ""}
 
+EXAMPLE 2 (dates in brackets after the title, and the description starting on the employer line; shows the format only - never copy its content)
+Input:
+Priya Raman
+Memphis, TN | priya.raman@example.com
+EXPERIENCE
+Claims Lead (2022 - Present)
+Harbor Health: Lead a team of 6 reviewers handling 300 claims a week. Cut rework 18% by rewriting the intake checklist.
+Member Services Representative (2019 - 2022)
+Northgate Insurance: Answered 70 member calls a day with a 96% satisfaction score.
+
+Output:
+{"metadata": {"version": "2.0"}, "name": "Priya Raman", "email": "priya.raman@example.com", "phone": "", "location": "Memphis, TN", "linkedin": "", "experience": [{"title": "Claims Lead", "company": "Harbor Health", "startDate": "2022", "endDate": "Present", "description": "Lead a team of 6 reviewers handling 300 claims a week.\\nCut rework 18% by rewriting the intake checklist."}, {"title": "Member Services Representative", "company": "Northgate Insurance", "startDate": "2019", "endDate": "2022", "description": "Answered 70 member calls a day with a 96% satisfaction score."}], "skills": "", "education": "", "certifications": "", "projects": ""}
+
 Return ONLY the JSON.`;
 
                 let response = await callClaudeAPI(systemPrompt, text);
@@ -7653,7 +7698,7 @@ Return ONLY the JSON.`;
                     const asText = v => (v == null ? '' : String(v)).trim();
                     parsed.experience = parsed.experience
                         .filter(job => job && typeof job === 'object')
-                        .map(job => ({
+                        .map(job => _cleanParsedRole({
                             title: asText(job.title),
                             company: asText(job.company),
                             startDate: asText(job.startDate),
