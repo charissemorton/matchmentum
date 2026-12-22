@@ -10506,6 +10506,34 @@ ${jobAnswers.map((a, n) => `Answer ${n + 1} (Job: ${a.label})${a.gap ? `\nGap it
         // em dashes and the writers copied them into bullets.
         const NO_EM_DASH_RULE = `No em dashes, and no en dash or spaced hyphen standing in for one. Where the candidate's own text uses one, rewrite that part with a comma, parentheses or a new sentence so it reads naturally. Number and date ranges keep their dash`;
 
+        // PROD-79: shared by both experience writers. Bullets were ending with purposes, results and
+        // conclusions the profile doesn't state. _checkBulletsAgainstProfile checks the finished bullets.
+        const PROFILE_ONLY_RULE = `STOP WHERE THE WORK HISTORY STOPS:
+- Every part of a bullet must come from that role's work history, including how it ends. Results, purposes, benefits, audiences and skills are facts too: include one only if the work history states it for that same task
+- When the work history shows something the posting asks for, keep it and place it early in that role's bullets. Use the posting's words for it when they mean the same thing. A true match is the most valuable thing on the resume
+- Do not add conclusions about the work: why it mattered or what it shows. That includes endings such as "to maintain accuracy", "to support adoption", "ensuring...", "enabling...", "demonstrating..." or "creating a scalable...", unless the work history says it
+- Always keep a result the work history does state for a task you include, even a result without a number
+- Never refer to the job posting, the role being applied for or the employer who posted it. A bullet describes only what the person did, so never write anything like "as this role requires", "relevant to this position" or "aligned with the job's needs". Using the posting's words for work the person really did is not a reference to the posting. If the person has worked for that same employer, its name may appear where the work history uses it
+- Do not add a skill, result or idea from the posting that the work history doesn't show
+- Write each bullet from one statement in the work history. Do not combine two statements in one bullet, and do not move a tool, number, place or result from one to another
+- Plain and short is correct. If the work history gives one short line, write one short bullet
+
+EXAMPLES (show the rule only. Never copy their content):
+Work history: "Kept donor records in Bloomerang and pulled monthly giving reports for the board". The posting asks for "donor database management" and "board reporting".
+GOOD: "Managed the donor database in Bloomerang and prepared monthly giving reports for the board" (a true match, so it stays and uses the posting's words)
+BAD: leaving this work out
+BAD: "Managed the donor database in Bloomerang and prepared monthly giving reports for the board, matching this role's reporting needs" (refers to the job being applied for)
+Work history: "Rebuilt the volunteer schedule in Google Sheets for 6 food pantry sites". The posting asks for "scalable operating frameworks".
+GOOD: "Rebuilt the volunteer schedule in Google Sheets for 6 food pantry sites"
+BAD: "Rebuilt the volunteer schedule in Google Sheets for 6 food pantry sites, creating a scalable operating framework"
+Work history: "Filed donor receipts".
+GOOD: "Filed donor receipts"
+BAD: "Filed donor receipts to maintain accurate financial records"
+Work history: "Moved intake forms online, cutting check-in from 12 minutes to 5".
+GOOD: "Moved intake forms online, cutting check-in from 12 minutes to 5" (the work history states this result, so keep it)
+Work history: "Handled vendor complaints, improving response quality and reducing repeat calls".
+GOOD: "Resolved vendor complaints, improving response quality and reducing repeat calls" (stated results without numbers stay too)`;
+
         // PROD-70: the experience writers return bullets per role as JSON. Code writes the
         // experience heading, every role header and the bullet caps, so those readiness checks
         // can't miss. Verbs and summary length are checked in code and fixed once if needed.
@@ -10518,6 +10546,16 @@ EXAMPLE (shows the shape only. Never copy its content):
   {"role": 2, "bullets": ["Rolled out a staffing system across 12 nursing units, cutting overtime costs 18%"]}
 ]}`;
 
+        // PROD-79: reads each {...} entry on its own, so a stray bracket or comma between entries
+        // doesn't lose the reply. Temperature is 0, so a retry returns the same mistake.
+        function _parseJsonEntries(text) {
+            const out = [];
+            for (const m of String(text || '').match(/\{[^{}]*\}/g) || []) {
+                try { out.push(JSON.parse(m)); } catch (e) { /* skip an entry that can't be read */ }
+            }
+            return out;
+        }
+
         // Calls a bullet writer and returns its roles array. One retry if the JSON can't be read.
         async function _callBulletWriter(prompt, label) {
             for (let attempt = 1; attempt <= 2; attempt++) {
@@ -10525,7 +10563,11 @@ EXAMPLE (shows the shape only. Never copy its content):
                 try {
                     const parsed = JSON.parse(String(response || '').replace(/```json|```/g, '').trim());
                     if (parsed && Array.isArray(parsed.roles)) return parsed.roles;
-                } catch (e) { /* retried below */ }
+                } catch (e) {
+                    // Use the entries only if every role in the reply could be read
+                    const roles = _parseJsonEntries(response).filter(r => r.role && Array.isArray(r.bullets));
+                    if (roles.length && roles.length === (String(response).match(/"role"\s*:/g) || []).length) return roles;
+                }
                 console.warn(`PROD-70: ${label} returned unreadable JSON (attempt ${attempt} of 2)`);
             }
             throw new Error('The experience section could not be written');
@@ -10624,6 +10666,7 @@ ${items.join('\n')}
 
 RULES:
 - Keep every fact, number, tool and name exactly as written. Change only what's needed to open with a new verb
+- The new verb must describe the same action and the same part in the work, never a bigger one (Supported can become Assisted, not Led)
 - Use the tense shown for each bullet
 - No two rewritten bullets may start with the same verb
 - Never use "spearheaded", "orchestrated", "facilitated", "drove" or "championed"
@@ -10637,13 +10680,204 @@ Return ONLY valid JSON, with no code fences:
                 (Array.isArray(parsed) ? parsed : []).forEach(p => {
                     const d = dups[parseInt(p && p.id, 10) - 1];
                     const text = _cleanBullet(p && p.bullet);
-                    if (d && text) bulletSets[d.ri][d.bi] = text;
+                    // PROD-79: keep the original if the new opening changes what the person did
+                    if (d && text && _isSameWork(text, bulletSets[d.ri][d.bi])) bulletSets[d.ri][d.bi] = text;
                 });
             } catch (e) {
                 console.warn('PROD-70: verb fix failed, keeping the original bullets', e);
             }
             const left = _repeatedVerbBullets(bulletSets).length;
             if (left) console.warn(`PROD-70: ${left} repeated opening verb(s) remain after one fix attempt`);
+        }
+
+        // ---- PROD-79: compare every finished bullet with the profile line it came from ----
+        const _FACT_SKIP = new Set('a an and the of to in on for with by from as at or into across through using via per its their that which while'.split(' '));
+        // Root of a word, so tenses and plurals match: Trained/Training/Trains.
+        function _factKey(word) {
+            let w = String(word || '').toLowerCase().replace(/[^a-z0-9%$.+-]/g, '').replace(/\.$/, '');
+            if (Object.hasOwn(_IRREGULAR_VERBS, w)) w = _IRREGULAR_VERBS[w];
+            for (const end of ['ations', 'ation', 'ings', 'ing', 'ies', 'ied', 'ed', 'es', 's', 'ly', 'e']) {
+                if (w.endsWith(end) && w.length - end.length >= 4) return w.slice(0, -end.length).slice(0, 7);
+            }
+            return w.slice(0, 7);
+        }
+        function _factWords(text) {
+            return String(text || '').split(/[\s,;:()\u2014/]+/).filter(w => /[A-Za-z0-9]/.test(w) && !_FACT_SKIP.has(w.toLowerCase()));
+        }
+        // Words in text that the profile line doesn't use.
+        function _wordsNotIn(text, line) {
+            const have = new Set(_factWords(line).map(_factKey));
+            return [...new Set(_factWords(text).filter(w => !have.has(_factKey(w))))];
+        }
+        // One statement per entry. Paragraph-style descriptions are split into sentences.
+        function _profileLines(description) {
+            return String(description || '').split('\n').flatMap(l => l.split(/(?<=[a-z0-9)][.;])\s+(?=[A-Z])/))
+                .map(l => l.trim().replace(/^[-•*●]\s*/, '')).filter(l => l && !/:$/.test(l));
+        }
+        // The profile line a bullet shares the most words with.
+        function _closestLine(bullet, lines) {
+            const keys = _factWords(bullet).map(_factKey);
+            let best = '', top = 0;
+            for (const line of lines) {
+                const have = new Set(_factWords(line).map(_factKey));
+                const shared = keys.filter(k => have.has(k)).length;
+                const score = shared + shared / (have.size || 1);
+                if (score > top) { top = score; best = line; }
+            }
+            return best;
+        }
+        // Opening verbs that describe the same part in the work, so one can stand in for another.
+        const _SAME_LEVEL_VERBS = ['lead manage run oversee direct head', 'drive lead', 'build create develop construct', 'serve act',
+            'partner collaborate', 'maintain sustain keep', 'find identify', 'write draft author', 'cut reduce lower',
+            'train teach instruct', 'answer respond', 'track monitor', 'support assist help'].map(g => g.split(' ').map(_verbKey));
+        function _sameLevelVerb(a, b) {
+            const x = _verbKey(a), y = _verbKey(b);
+            return x === y || _SAME_LEVEL_VERBS.some(g => g.includes(x) && g.includes(y));
+        }
+        // True when only the opening verb changed, and to one at the same level.
+        function _isSameWork(rewrite, original) {
+            const a = _factWords(rewrite), b = _factWords(original);
+            return !!a.length && !!b.length && _sameLevelVerb(a[0], b[0])
+                && !_wordsNotIn(a.slice(1).join(' '), original).length && !_wordsNotIn(b.slice(1).join(' '), rewrite).length;
+        }
+        const _HELPED_RE = /\b(help(?:ed|s|ing)?|assist(?:ed|s|ing)?|support(?:ed|s|ing)?|contribut(?:ed?|es|ing)|participat(?:ed?|es|ing)|part of)\b/i;
+        // What a bullet says that its closest profile line doesn't.
+        function _bulletGaps(bullet, lines, roleTitle) {
+            const line = _closestLine(bullet, lines);
+            const words = _factWords(bullet), lineWords = _factWords(line);
+            const added = _wordsNotIn(bullet, line).filter(w => !(w === words[0] && lineWords.some(l => _sameLevelVerb(l, w))));
+            const keys = new Set(_wordsNotIn(words.slice(1).join(' '), line).map(_factKey));
+            const others = lines.filter(l => l !== line && _factWords(l).some(w => keys.has(_factKey(w))));
+            // The line says the person helped, and the bullet reads as if they did it alone
+            const bigger = _HELPED_RE.test(line.split(/\s+/).slice(0, 3).join(' ')) && !_HELPED_RE.test(bullet);
+            return { line, added, others, broken: !!others.length || bigger || _factWords(roleTitle).some(w => keys.has(_factKey(w))) };
+        }
+        // The person's own line, tidied into a bullet.
+        function _lineAsBullet(line) {
+            const t = String(line || '').replace(/\s*\u2014\s*/g, ', ').replace(/([^\d\s])\s+[\u2013-]\s+/g, '$1, ')
+                .replace(/[.;,]\s*$/, '').replace(/^(I|We)\s+(also\s+)?/, '');
+            return _cleanBullet(t.charAt(0).toUpperCase() + t.slice(1));
+        }
+
+        function _profileCheckPrompt(items, roles) {
+            const roleIds = [...new Set(items.map(x => x.ri))];
+            const history = roleIds.map((ri, n) => `ROLE ${n + 1}: ${roles[ri].title || ''}\n`
+                + _profileLines(roles[ri].description).map((l, j) => `  ${n + 1}.${j + 1} ${l}`).join('\n')).join('\n\n');
+            const bullets = items.map((x, i) => `${i + 1}. (role ${roleIds.indexOf(x.ri) + 1}) ${x.bullet}`
+                + (x.gaps.added.length ? `\n   Words its closest line doesn't use: ${x.gaps.added.join(', ')}` : '')).join('\n');
+            return `You are fact-checking resume bullets against the person's own work history. The person is responsible for every word, so anything the work history doesn't say must come out.
+
+WORK HISTORY (numbered lines):
+${history}${profileData.backgroundContext ? `
+
+BACKGROUND THE PERSON CONFIRMED (also true. A phrase it states is supported, even when no numbered line has it):
+${profileData.backgroundContext}` : ''}
+
+BULLETS TO CHECK:
+${bullets}
+
+FOR EACH BULLET, find the ONE numbered line in the SAME role it is mainly based on, then go through it phrase by phrase. Judge only words that are IN the bullet. Under some bullets is a list of words the closest line doesn't use. Check each of those words: it must be the same meaning in other words, or it comes out.
+
+NOT SUPPORTED unless that line states it:
+- A purpose, benefit or result ("to keep records accurate", "supporting adoption", "to serve patients")
+- A conclusion or skill the work is said to show ("demonstrating leadership", "translating needs into requirements")
+- A quality, scale or manner word ("scalable", "simultaneous", "in parallel", "high-volume", "data-driven", "accurately", "end-to-end", "seamless")
+- A frequency, audience, team, place or task that isn't named ("daily", "at each visit", "for incoming patients", "on store procedures")
+- Anything taken from a different line or a different role, including a whole second task: each bullet covers one line only
+- Anything taken from the job title or company name
+- A step or stage the line doesn't give (the line says "built and validated", the bullet says "deployed")
+- A bigger part in the work than the line gives (the line says "supported a redesign" or "helped train", the bullet says "Redesigned", "Led" or "Trained")
+- Anything about a job being applied for
+
+SUPPORTED, so never list these:
+- Leaving a detail out
+- The same meaning in other words, including the usual name for the same thing, a different verb for the same level of responsibility (Led, Managed, Ran, Oversaw) or a different tense
+
+For a bullet with unsupported phrases, write "fixed": the same bullet with only those phrases removed or returned to the work history's meaning. Add nothing new. Keep the opening verb unless it is the problem. Keep every supported fact, number and result. No I, my, we or our. Write a natural resume bullet, with no filler such as "various" or "as assigned", and no em dashes. Never leave it empty. For any other bullet, "unsupported" is an empty list and "fixed" is "".
+
+In "unsupported", copy each phrase exactly as it appears in the bullet, with no comments. Use no double quotes inside any value.
+
+Return ONLY valid JSON, with no code fences or notes, one entry per bullet:
+[{"id": 1, "lines": ["1.2"], "unsupported": [], "fixed": ""}]`;
+        }
+
+        // Checks finished bullets against the profile and changes bulletSets in place. Bullets that use only
+        // their line's words need no request. The rest go in up to 3 parallel requests, one pass, no retry.
+        // If a request fails or can't be read, its bullets become the person's own lines, so the resume
+        // still finishes and nothing unchecked is shown. maxPerRole: bullet cap for each role.
+        async function _checkBulletsAgainstProfile(roles, bulletSets, maxPerRole) {
+            const lines = roles.map(r => _profileLines(r.description));
+            const items = [];
+            bulletSets.forEach((set, ri) => set.forEach((bullet, bi) => {
+                const gaps = _bulletGaps(bullet, lines[ri], roles[ri].title);
+                if (gaps.added.length || gaps.broken) items.push({ ri, bi, bullet, gaps });
+            }));
+            if (!items.length) return;
+
+            const size = Math.max(8, Math.ceil(items.length / 3));
+            const groups = [];
+            for (let i = 0; i < items.length; i += size) groups.push(items.slice(i, i + size));
+            await Promise.all(groups.map(async group => {
+                let timer, entries = [];
+                try {
+                    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took over 30 seconds')), 30000); });
+                    entries = _parseJsonEntries(await Promise.race([callClaudeAPI(_profileCheckPrompt(group, roles), 'Check the bullets.'), late]));
+                } catch (e) {
+                    console.warn('PROD-79: profile check failed, using the profile\'s own lines', e);
+                } finally {
+                    clearTimeout(timer);
+                }
+                group.forEach((item, i) => { item.entry = entries.find(x => parseInt(x.id, 10) === i + 1 && Array.isArray(x.unsupported)); });
+            }));
+
+            const changed = bulletSets.map(() => new Set());
+            const lost = [];
+            for (const { ri, bi, bullet, gaps, entry } of items) {
+                const added = new Set(gaps.added.map(_factKey));
+                // A flagged phrase counts only if it's in the bullet and adds a word the line doesn't have
+                const flagged = !!entry && entry.unsupported.some(p => bullet.toLowerCase().includes(String(p).toLowerCase().trim())
+                    && _factWords(p).some(w => added.has(_factKey(w))));
+                if (entry && !flagged && !gaps.broken) continue;
+                const own = _lineAsBullet(gaps.line);
+                const fixed = _lineAsBullet(entry && typeof entry.fixed === 'string' ? entry.fixed : '');
+                const left = fixed ? _bulletGaps(fixed, [gaps.line], '') : null;
+                const extra = left ? left.added.filter(w => !(/\b(I|me|my|we|our|us)\b/i.test(own) && w === _factWords(fixed)[0])) : [];
+                bulletSets[ri][bi] = left && !left.broken && !extra.length ? fixed : own;
+                changed[ri].add(bi);
+                // A bullet that mixed two lines now covers one. Bring back the other if most of it was there.
+                const said = new Set(_factWords(bullet).map(_factKey));
+                for (const l of gaps.others) {
+                    const w = _factWords(l);
+                    if (w.filter(x => said.has(_factKey(x))).length >= w.length / 2) lost.push({ ri, line: l });
+                }
+            }
+            bulletSets.forEach((set, ri) => {
+                // When a changed bullet now repeats another one, keep the fuller of the two
+                const same = (a, b) => {
+                    const x = new Set(_factWords(a).map(_factKey)), y = new Set(_factWords(b).map(_factKey));
+                    return [...x].filter(k => y.has(k)).length / Math.min(x.size, y.size) >= 0.8;
+                };
+                const kept = [], dropped = [];
+                set.forEach((b, bi) => {
+                    if (!b) return;
+                    const twin = kept.find(k => (changed[ri].has(bi) || changed[ri].has(k.bi)) && same(k.b, b));
+                    if (!twin) kept.push({ b, bi });
+                    else {
+                        dropped.push((items.find(x => x.ri === ri && (x.bi === bi || x.bi === twin.bi)) || {}).bullet);
+                        if (_factWords(b).length > _factWords(twin.b).length) { twin.b = b; twin.bi = bi; }
+                    }
+                });
+                const out = kept.map(k => k.b);
+                for (const l of lost.filter(x => x.ri === ri).map(x => _lineAsBullet(x.line))) {
+                    if (out.length < maxPerRole[ri] && !out.some(b => same(b, l))) out.push(l);
+                }
+                // A dropped bullet may have been matched to the wrong line. Show the next closest line no bullet covers yet.
+                for (const b of dropped.filter(Boolean)) {
+                    const line = _closestLine(b, lines[ri].filter(l => !out.some(o => same(o, _lineAsBullet(l)))));
+                    if (line && out.length < maxPerRole[ri]) out.push(_lineAsBullet(line));
+                }
+                bulletSets[ri] = out;
+            });
         }
 
         // Sentence and word counts for a summary. ok = 3 sentences or fewer, none over 25 words.
@@ -10949,6 +11183,8 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
    - When in doubt about whether something was mentioned, leave it out
    - Truthfulness > Impressiveness
 
+${PROFILE_ONLY_RULE}
+
 ${BULLET_JSON_FORMAT}
 
 OUTPUT DISCIPLINE (CRITICAL):
@@ -11003,7 +11239,7 @@ CRITICAL REQUIREMENTS:
    - These verbs already open bullets in the recent roles. Do not open any bullet with them, in any tense: ${usedVerbs.join(', ')}` : ''}
    - TENSE: a role whose end date is "Present" (or blank) is current. Write its bullets in present tense ("Build", "Lead"). Write every other role in past tense ("Built", "Led")
    - Include quantified impact ONLY if the metric actually appears in the work history. Never estimate or invent one
-   - A bullet that restates the basic function of the job ("Responsible for daily operations", "Performed routine reviews") adds nothing. Replace it with a specific detail or omit it
+   - A bullet that restates the basic function of the job ("Responsible for daily operations", "Performed routine reviews") adds nothing. Replace it with a specific detail from the work history, or omit it. Never add a result or purpose to make it sound stronger
 
 4. ORDER AND FORMAT:
    - List each role's bullets with the one most relevant to the target job first
@@ -11013,6 +11249,8 @@ CRITICAL REQUIREMENTS:
 5. BANNED WORDS AND PUNCTUATION:
    - NO "spearheaded", "orchestrated", "facilitated", "drove", "championed", "from scratch"
    - ${NO_EM_DASH_RULE}
+
+${PROFILE_ONLY_RULE}
 
 ${BULLET_JSON_FORMAT}
 
@@ -11346,6 +11584,8 @@ Return ONLY valid JSON:
                 updateResumeProgress('Checking your resume...', 92);
                 const allRoles = [...recentRoles, ...olderRoles];
                 const allBullets = [...recentBullets, ...olderBullets];
+                // PROD-79: no unsupported claims. Runs before the verb fix, which guards its own rewrites.
+                await _checkBulletsAgainstProfile(allRoles, allBullets, allRoles.map((r, i) => i < recentRoles.length ? 6 : 5));
                 await _fixRepeatedVerbs(allBullets, allRoles.map(r => _expDateValue(r.endDate, true) === Infinity));
                 const checkedSummary = _capCompetencies(await _fixSummaryLength(summarySection));
                 const experienceSection = allRoles.length
