@@ -4025,7 +4025,6 @@
                 </div>
                 
                 <div class="button-group">
-                    <button class="btn-danger" onclick="startOver()">Start Over</button>
                     <button class="btn-primary" onclick="confirmProfile()">Confirm & Continue</button>
                 </div>
             </div>
@@ -4359,10 +4358,11 @@
          * @param {string} title - Dialog title
          * @param {string} message - Dialog message
          * @param {function} onConfirm - Called if user confirms
-         * @param {object} options - { confirmLabel, cancelLabel, danger }
+         * @param {object} options - { confirmLabel, cancelLabel, danger, focusCancel }
+         *   focusCancel: open with Cancel selected, so pressing Enter doesn't confirm
          */
         function showConfirm(title, message, onConfirm, options = {}) {
-            const { confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false } = options;
+            const { confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false, focusCancel = false } = options;
             const overlay = document.createElement('div');
             overlay.className = 'mm-dialog-overlay';
             overlay.innerHTML = `
@@ -4379,7 +4379,7 @@
             overlay.querySelector('.mm-dialog-confirm').onclick = () => { overlay.remove(); onConfirm(); };
             overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
             document.body.appendChild(overlay);
-            overlay.querySelector('.mm-dialog-confirm').focus();
+            overlay.querySelector(focusCancel ? '.mm-dialog-cancel' : '.mm-dialog-confirm').focus();
         }
 
         /**
@@ -6560,6 +6560,7 @@
         let _gapDrafts = []; // [{ answer, job, when, role }] captured at Save answers so "Go back and edit" can refill the questions
         let _pendingIncomingProfile   = null; // incoming profile awaiting conflict resolution
         let _pendingAutoMergedProfile = null; // base profile with new items already merged in
+        let _pendingReviewForm        = null; // Review Profile fields when its conflict cards appeared
         let _pendingConflicts = [];           // array of {id, label, section, type, current?, incoming}
         let _conflictResolutions = {};        // {fieldId: 'keep'|'use'}
         let currentResumeText = null;
@@ -6676,27 +6677,6 @@
         /**
          * Save user profile to cloud (Supabase)
          */
-        async function deleteProfileFromCloud() {
-            const supabase = getSupabase();
-            const { data: { user } } = await supabase.auth.getUser();
-            if (!user) return false;
-            try {
-                const { error } = await supabase
-                    .from('user_profiles')
-                    .delete()
-                    .eq('user_id', user.id);
-                if (error) {
-                    console.error('Error deleting profile from cloud:', error);
-                    return false;
-                }
-                debugLog('✅ Profile deleted from cloud');
-                return true;
-            } catch (error) {
-                console.error('Error deleting profile from cloud:', error);
-                return false;
-            }
-        }
-
         async function saveProfileToCloud(profileData) {
             _ensureExperienceList(profileData);
             const supabase = getSupabase();
@@ -7509,6 +7489,7 @@
                         // Stash pending state and hand off to review section conflict UI
                         _pendingIncomingProfile   = tempProfile;
                         _pendingAutoMergedProfile = autoMerged;
+                        _pendingReviewForm = null;
                         _pendingConflicts = conflicts;
                         _conflictResolutions = {};
                         statusDiv.innerHTML = '';
@@ -7546,6 +7527,7 @@
                     if (additionalConflicts.length > 0) {
                         _pendingIncomingProfile   = tempProfile;
                         _pendingAutoMergedProfile = autoMergedN;
+                        _pendingReviewForm = null;
                         _pendingConflicts = additionalConflicts;
                         _conflictResolutions = {};
                         statusDiv.innerHTML = '';
@@ -7769,6 +7751,7 @@ Return ONLY the JSON.`;
                     // True conflicts found — stash and show resolution cards
                     _pendingIncomingProfile   = tempProfile;
                     _pendingAutoMergedProfile = autoMergedR;
+                    _pendingReviewForm = reviewForm;
                     _pendingConflicts = conflicts;
                     _conflictResolutions = {};
                     statusDiv.innerHTML = renderConflictCards(conflicts);
@@ -7907,7 +7890,11 @@ Return ONLY the JSON.`;
             const exRoles  = _splitExperience(experienceToText(ex.experience));
             const incRoles = _splitExperience(experienceToText(inc.experience));
             const newRoles = incRoles.filter(r => !exRoles.some(e => _fuzzyMatch(_headerKey(e), _headerKey(r), 0.7)));
-            if (newRoles.length) {
+            if (!exRoles.length && Array.isArray(inc.experience)) {
+                // PROD-73: no jobs to merge with, so keep the parsed list as is. Converting it to
+                // text and back can put titles, companies and dates in the wrong fields.
+                if (inc.experience.length) updated.experience = inc.experience;
+            } else if (newRoles.length) {
                 const base = experienceToText(updated.experience || '');
                 const mergedText = base ? base + '\n\n' + newRoles.join('\n\n') : newRoles.join('\n\n');
                 // Re-parse back into the structured array shape before returning —
@@ -7971,7 +7958,10 @@ Return ONLY the JSON.`;
             const exRoles  = _splitExperience(experienceToText(ex.experience));
             const incRoles = _splitExperience(experienceToText(inc.experience));
             const usedExRoles = new Set();
-            incRoles.forEach((role, i) => {
+            // PROD-73: when every job came from this upload there is nothing to compare. Without this,
+            // two similar titles at one company ("Manager", "Senior Manager") conflict with each other.
+            const allFromUpload = experienceToText(ex.experience) === experienceToText(inc.experience);
+            if (!allFromUpload) incRoles.forEach((role, i) => {
                 const match = exRoles.find(r => !usedExRoles.has(r) && _fuzzyMatch(_headerKey(r), _headerKey(role), 0.7));
                 if (match && !_fuzzyMatch(match, role, 0.92)) {
                     usedExRoles.add(match);
@@ -8052,7 +8042,7 @@ Return ONLY the JSON.`;
             <div style="margin-bottom: 16px;">
                 <p style="font-weight: 700; color: #0f172a; margin: 0 0 4px;">Conflicts found</p>
                 <p style="font-size: 0.85rem; color: #64748b; margin: 0 0 4px;">
-                    Your uploaded resume contains items that differ from your saved profile. New items were added automatically.
+                    Your uploaded resume contains items that differ from your saved profile. New items are added when you apply your choices.
                 </p>
                 <p style="font-size: 0.85rem; color: #3b82f6; font-weight: 600; margin: 0 0 14px;">
                     Select <strong>Keep Current</strong>, <strong>Use New</strong>, or <strong>Keep Both</strong> (experience &amp; education) for each card below. Apply &amp; Merge activates once every conflict is resolved.
@@ -8102,6 +8092,13 @@ Return ONLY the JSON.`;
             if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = 'Saving…'; }
 
             try {
+                // PROD-73: if the user edited the form while the cards were open, merge again
+                // from what's on screen so those edits aren't lost.
+                const formNow = _pendingReviewForm && readReviewForm();
+                if (formNow && JSON.stringify(formNow) !== JSON.stringify(_pendingReviewForm)) {
+                    _pendingAutoMergedProfile = autoMergeNewItems({ ...profileData, ...formNow }, _pendingIncomingProfile);
+                }
+
                 // Start from the auto-merged base (new items already folded in)
                 // then apply user choices for true conflicts only
                 const updated = { ...(_pendingAutoMergedProfile || profileData) };
@@ -8168,6 +8165,7 @@ Return ONLY the JSON.`;
 
                 _pendingIncomingProfile   = null;
                 _pendingAutoMergedProfile = null;
+                _pendingReviewForm        = null;
                 _pendingConflicts         = [];
                 _conflictResolutions      = {};
 
@@ -8269,12 +8267,6 @@ Return ONLY the JSON.`;
             form.classList.remove('active');
             form.classList.add('hidden');
         }
-
-        function hideDocumentUpload() {
-            // Document upload is inline in setup section, nothing to hide
-            // This function exists to prevent errors when called from startOver()
-        }
-
 
         async function saveManualProfile() {
             // Get values
@@ -8779,7 +8771,10 @@ Return ONLY the JSON.`;
                 <div class="form-group">
                     <label>Work Experience</label>
                     <div id="review-experience-cards" class="job-cards"></div>
-                    <button type="button" class="btn-secondary job-card-add" onclick="addJobCard('review-experience-cards')">+ Add job</button>
+                    <div style="display: flex; flex-wrap: wrap; column-gap: 12px;">
+                        <button type="button" class="btn-secondary job-card-add" onclick="addJobCard('review-experience-cards')">+ Add job</button>
+                        <button type="button" class="btn-secondary job-card-add" onclick="clearWorkExperience()">Clear Work Experience</button>
+                    </div>
                 </div>
                 <div class="form-group">
                     <label>Skills</label>
@@ -8829,6 +8824,12 @@ Return ONLY the JSON.`;
         }
 
         async function confirmProfile() {
+            // PROD-73: every conflict has a choice, so apply them here instead of asking for Apply & Merge first
+            if (_pendingConflicts.length > 0 && _pendingConflicts.every(c => _conflictResolutions[c.id])) {
+                await applyConflictResolutions();
+                if (_pendingConflicts.length > 0) return; // couldn't save; the error is already showing
+            }
+
             // Block if the user has unresolved conflict cards
             if (_pendingConflicts && _pendingConflicts.length > 0) {
                 toastWarning('Please resolve all conflicts above before continuing.');
@@ -8885,32 +8886,49 @@ Return ONLY the JSON.`;
             showSection('job-analysis-section');
         }
 
-        async function startOver() {
+        /**
+         * PROD-73: remove every job from the profile so the user can enter them again.
+         * Only `experience` changes. Unsaved edits in the other Review Profile fields stay
+         * on screen and are saved by Confirm & Continue as usual.
+         */
+        function clearWorkExperience() {
             showConfirm(
-                'Delete Profile',
-                'This will permanently delete your profile. You\'ll need to upload or re-enter your information to continue.',
+                'Clear work experience?',
+                'This removes all the jobs from your profile so you can enter them again. Everything else in your profile stays the same.',
                 async () => {
-                    profileData = null;
-                    // Clear stale DOM from the review section immediately
-                    const reviewDiv = document.getElementById('profile-review');
-                    if (reviewDiv) reviewDiv.innerHTML = '';
-                    try {
-                        await safeStorageDelete('job-assistant-profile');
-                    } catch (error) {
-                        console.error('Error deleting profile from storage:', error);
+                    // Check the connection first: saveProfileToCloud would say "Saved on this device".
+                    const { user, connectionError } = await getCurrentUser();
+                    if (connectionError) {
+                        toastConnectionError();
+                        return;
                     }
-                    try {
-                        await deleteProfileFromCloud();
-                    } catch (error) {
-                        console.error('Error deleting profile from cloud:', error);
+
+                    // Save before changing anything, so a failed save keeps the jobs.
+                    const updated = { ...profileData, experience: [] };
+                    const saved = user ? await saveProfileToCloud(updated) : false;
+                    if (!saved) {
+                        toastError("We couldn't clear your work experience. Please try again.");
+                        return;
                     }
-                    updateSetupNavVisibility();
-                    showSection('setup-section');
-                    hideManualEntry();
-                    hideDocumentUpload();
-                    showToast('Profile deleted', 'success');
+                    profileData = updated;
+                    await safeStorageSet('job-assistant-profile', JSON.stringify(profileData));
+
+                    // Drop an unresolved upload: its merged copy still holds the old jobs.
+                    _pendingIncomingProfile   = null;
+                    _pendingAutoMergedProfile = null;
+                    _pendingReviewForm        = null;
+                    _pendingConflicts         = [];
+                    _conflictResolutions      = {};
+                    const statusDiv = document.getElementById('review-upload-status');
+                    if (statusDiv) {
+                        statusDiv.classList.add('hidden');
+                        statusDiv.innerHTML = '';
+                    }
+
+                    renderJobCards('review-experience-cards', []);
+                    toastSuccess('Work experience cleared');
                 },
-                { confirmLabel: 'Delete Profile', cancelLabel: 'Cancel', danger: true }
+                { confirmLabel: 'Clear Work Experience', cancelLabel: 'Cancel', danger: true, focusCancel: true }
             );
         }
 
