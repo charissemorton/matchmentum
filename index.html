@@ -6560,6 +6560,7 @@
         let _gapDrafts = []; // [{ answer, job, when, role }] captured at Save answers so "Go back and edit" can refill the questions
         let _pendingIncomingProfile   = null; // incoming profile awaiting conflict resolution
         let _pendingAutoMergedProfile = null; // base profile with new items already merged in
+        let _pendingReviewForm        = null; // Review Profile fields when its conflict cards appeared
         let _pendingConflicts = [];           // array of {id, label, section, type, current?, incoming}
         let _conflictResolutions = {};        // {fieldId: 'keep'|'use'}
         let currentResumeText = null;
@@ -7488,6 +7489,7 @@
                         // Stash pending state and hand off to review section conflict UI
                         _pendingIncomingProfile   = tempProfile;
                         _pendingAutoMergedProfile = autoMerged;
+                        _pendingReviewForm = null;
                         _pendingConflicts = conflicts;
                         _conflictResolutions = {};
                         statusDiv.innerHTML = '';
@@ -7525,6 +7527,7 @@
                     if (additionalConflicts.length > 0) {
                         _pendingIncomingProfile   = tempProfile;
                         _pendingAutoMergedProfile = autoMergedN;
+                        _pendingReviewForm = null;
                         _pendingConflicts = additionalConflicts;
                         _conflictResolutions = {};
                         statusDiv.innerHTML = '';
@@ -7748,6 +7751,7 @@ Return ONLY the JSON.`;
                     // True conflicts found — stash and show resolution cards
                     _pendingIncomingProfile   = tempProfile;
                     _pendingAutoMergedProfile = autoMergedR;
+                    _pendingReviewForm = reviewForm;
                     _pendingConflicts = conflicts;
                     _conflictResolutions = {};
                     statusDiv.innerHTML = renderConflictCards(conflicts);
@@ -8038,7 +8042,7 @@ Return ONLY the JSON.`;
             <div style="margin-bottom: 16px;">
                 <p style="font-weight: 700; color: #0f172a; margin: 0 0 4px;">Conflicts found</p>
                 <p style="font-size: 0.85rem; color: #64748b; margin: 0 0 4px;">
-                    Your uploaded resume contains items that differ from your saved profile. New items were added automatically.
+                    Your uploaded resume contains items that differ from your saved profile. New items are added when you apply your choices.
                 </p>
                 <p style="font-size: 0.85rem; color: #3b82f6; font-weight: 600; margin: 0 0 14px;">
                     Select <strong>Keep Current</strong>, <strong>Use New</strong>, or <strong>Keep Both</strong> (experience &amp; education) for each card below. Apply &amp; Merge activates once every conflict is resolved.
@@ -8088,6 +8092,13 @@ Return ONLY the JSON.`;
             if (applyBtn) { applyBtn.disabled = true; applyBtn.textContent = 'Saving…'; }
 
             try {
+                // PROD-73: if the user edited the form while the cards were open, merge again
+                // from what's on screen so those edits aren't lost.
+                const formNow = _pendingReviewForm && readReviewForm();
+                if (formNow && JSON.stringify(formNow) !== JSON.stringify(_pendingReviewForm)) {
+                    _pendingAutoMergedProfile = autoMergeNewItems({ ...profileData, ...formNow }, _pendingIncomingProfile);
+                }
+
                 // Start from the auto-merged base (new items already folded in)
                 // then apply user choices for true conflicts only
                 const updated = { ...(_pendingAutoMergedProfile || profileData) };
@@ -8154,6 +8165,7 @@ Return ONLY the JSON.`;
 
                 _pendingIncomingProfile   = null;
                 _pendingAutoMergedProfile = null;
+                _pendingReviewForm        = null;
                 _pendingConflicts         = [];
                 _conflictResolutions      = {};
 
@@ -8812,6 +8824,12 @@ Return ONLY the JSON.`;
         }
 
         async function confirmProfile() {
+            // PROD-73: every conflict has a choice, so apply them here instead of asking for Apply & Merge first
+            if (_pendingConflicts.length > 0 && _pendingConflicts.every(c => _conflictResolutions[c.id])) {
+                await applyConflictResolutions();
+                if (_pendingConflicts.length > 0) return; // couldn't save; the error is already showing
+            }
+
             // Block if the user has unresolved conflict cards
             if (_pendingConflicts && _pendingConflicts.length > 0) {
                 toastWarning('Please resolve all conflicts above before continuing.');
@@ -8898,6 +8916,7 @@ Return ONLY the JSON.`;
                     // Drop an unresolved upload: its merged copy still holds the old jobs.
                     _pendingIncomingProfile   = null;
                     _pendingAutoMergedProfile = null;
+                    _pendingReviewForm        = null;
                     _pendingConflicts         = [];
                     _conflictResolutions      = {};
                     const statusDiv = document.getElementById('review-upload-status');
