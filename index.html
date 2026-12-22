@@ -10502,6 +10502,10 @@ ${jobAnswers.map((a, n) => `Answer ${n + 1} (Job: ${a.label})${a.gap ? `\nGap it
 - Keep the specifics from the work history with it: tools, numbers, scope
 - Only for the same work described differently. Never use the posting's words for work the history doesn't show. Never swap one tool, product, certification, job title or employer name for another, even a comparable one (HubSpot stays HubSpot when the posting asks for Salesforce)`;
 
+        // PROD-68: shared by both experience writers and the projects writer. Many profiles contain
+        // em dashes and the writers copied them into bullets.
+        const NO_EM_DASH_RULE = `No em dashes, and no en dash or spaced hyphen standing in for one. Where the candidate's own text uses one, rewrite that part with a comma, parentheses or a new sentence so it reads naturally. Number and date ranges keep their dash`;
+
         // PROD-70: the experience writers return bullets per role as JSON. Code writes the
         // experience heading, every role header and the bullet caps, so those readiness checks
         // can't miss. Verbs and summary length are checked in code and fixed once if needed.
@@ -10878,7 +10882,7 @@ Epic | Kronos | Excel
 
 DO NOT WRITE LIKE THIS: "Results-driven operations leader with 15+ years of progressive experience across healthcare operations, patient flow and workforce management, including 6+ years leading enterprise programs, with a consistent pattern of delivering scalable solutions." (One 31-word sentence holding several ideas, a tenure claim for one role type, and filler phrases.)
 
-Format your response in markdown with contact header first, then summary, then competencies. Do not include the word "markdown" in your response.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
+Format your response in markdown with contact header first, then summary, then competencies. Do not include the word "markdown" in your response.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant. Do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
 
 
             const response = await callClaudeAPI(prompt, 'Generate professional summary and competencies.');
@@ -10901,7 +10905,7 @@ ${jobInfo.qualifications}
 
 ${POSTING_TERMS_RULE}
 
-CONFIRMED PROFILE STRENGTHS (these matched the job — ensure they appear in the resume where truthfully supported by the work history):
+CONFIRMED PROFILE STRENGTHS (these matched the job. Ensure they appear in the resume where truthfully supported by the work history):
 ${jobInfo.strengths.map(s => `- ${s}`).join('\n')}
 
 CRITICAL ANTI-FABRICATION REQUIREMENTS:
@@ -10933,10 +10937,11 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
    - Write bullet text only. MatchMentum adds the job title, company and dates itself, so never write them
    - Vary bullet lengths naturally (some 1 line, some 2 lines)
 
-5. BANNED WORDS/PHRASES:
+5. BANNED WORDS, PHRASES AND PUNCTUATION:
    - "spearheaded", "orchestrated", "facilitated", "drove", "championed"
    - "game-changing", "rockstar", "synergy", "leverage", "deep dive"
-   - "proven track record", "extensive experience", "passionate about"
+   - "proven track record", "extensive experience", "passionate about", "from scratch"
+   - ${NO_EM_DASH_RULE}
 
 6. LEGAL WARNING:
    - User is legally responsible for accuracy
@@ -10946,10 +10951,10 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
 
 ${BULLET_JSON_FORMAT}
 
-CRITICAL — OUTPUT DISCIPLINE:
+OUTPUT DISCIPLINE (CRITICAL):
 - Output ONLY the JSON. Never write notes, comments, explanations, or messages to the user.
 - Never remark on whether the work history has "sufficient detail," how many roles it contains, or what is missing. Do not ask the user to provide more information.
-- If a role has limited detail, write the bullets you can support from it and stop. Work with what exists; do not describe what does not.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
+- If a role has limited detail, write the bullets you can support from it and stop. Work with what exists; do not describe what does not.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant. Do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
 
 
             return _callBulletWriter(prompt, 'Generate recent experience.');
@@ -10974,7 +10979,7 @@ ${jobInfo.qualifications}
 
 ${POSTING_TERMS_RULE}
 
-CONFIRMED PROFILE STRENGTHS (these matched the job — if the work history below supports any of these, make sure they surface):
+CONFIRMED PROFILE STRENGTHS (these matched the job. If the work history below supports any of these, make sure they surface):
 ${jobInfo.strengths.map(s => `- ${s}`).join('\n')}
 
 CRITICAL REQUIREMENTS:
@@ -10992,25 +10997,26 @@ CRITICAL REQUIREMENTS:
    - Be concise but specific
 
 3. EACH BULLET MUST BE SUBSTANTIVE:
-   - Describe a specific accomplishment, responsibility, or skill drawn from the work history — NOT a generic duty that anyone with this job title would list
+   - Describe a specific accomplishment, responsibility, or skill drawn from the work history, NOT a generic duty that anyone with this job title would list
    - Name the actual tools, systems, platforms, or domains mentioned in the work history
    - Start with an action verb. Use a different opening verb on every bullet, counting other tenses of the same verb as the same verb (Build and Built)${usedVerbs.length ? `
    - These verbs already open bullets in the recent roles. Do not open any bullet with them, in any tense: ${usedVerbs.join(', ')}` : ''}
    - TENSE: a role whose end date is "Present" (or blank) is current. Write its bullets in present tense ("Build", "Lead"). Write every other role in past tense ("Built", "Led")
-   - Include quantified impact ONLY if the metric actually appears in the work history — never estimate or invent one
-   - A bullet that restates the basic function of the job ("Responsible for daily operations", "Performed routine reviews") adds nothing — replace it with a specific detail or omit it
+   - Include quantified impact ONLY if the metric actually appears in the work history. Never estimate or invent one
+   - A bullet that restates the basic function of the job ("Responsible for daily operations", "Performed routine reviews") adds nothing. Replace it with a specific detail or omit it
 
 4. ORDER AND FORMAT:
    - List each role's bullets with the one most relevant to the target job first
    - Write bullet text only. MatchMentum adds the job title, company and dates itself, so never write them
    - Use only information explicitly provided
 
-5. BANNED WORDS:
-   - NO "spearheaded", "orchestrated", "facilitated", "drove", "championed"
+5. BANNED WORDS AND PUNCTUATION:
+   - NO "spearheaded", "orchestrated", "facilitated", "drove", "championed", "from scratch"
+   - ${NO_EM_DASH_RULE}
 
 ${BULLET_JSON_FORMAT}
 
-CRITICAL: Output ONLY the JSON. No explanation. No commentary. No description of what is or is not in the work history. If a role has too little detail for any bullet, give it an empty bullets list.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant — do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
+CRITICAL: Output ONLY the JSON. No explanation. No commentary. No description of what is or is not in the work history. If a role has too little detail for any bullet, give it an empty bullets list.${profileData.backgroundContext ? `\n\nBACKGROUND CONTEXT (candidate-confirmed):\nThe candidate has provided the following context about their experience. It does not appear on their resume but is factually accurate and has been verified by the candidate. Use it to inform this section where relevant. Do not fabricate beyond what is stated.\n${profileData.backgroundContext}` : ''}`;
 
 
             return _callBulletWriter(prompt, 'Generate older experience.');
@@ -11048,6 +11054,10 @@ CRITICAL ANTI-FABRICATION REQUIREMENTS:
    - Better to have 1 real project than 4 made-up ones
    - User is legally responsible for accuracy
    - Do not fabricate to fill space
+
+5. PUNCTUATION:
+   - ${NO_EM_DASH_RULE}
+   - Keep the hyphen between a project name and its description
 
 Format your response in markdown. Use ## PROJECTS as header. If no projects in profile, return empty string. Do not include the word "markdown" in your response.`;
 
