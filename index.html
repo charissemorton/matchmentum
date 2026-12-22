@@ -10756,6 +10756,14 @@ Return ONLY valid JSON, with no code fences:
         }
         // Figures in a line: 24%, 500,000, 1.5.
         function _figures(text) { return String(text || '').match(/\d+(?:[.,]\d+)*/g) || []; }
+        // True when the bullets written from a profile line leave out part of it. A word swapped for another
+        // is a rewording, so only more words lost than added counts. Vague lines may be cut down.
+        function _leavesOutPart(line, bullets) {
+            if (/\b(various|as (assigned|needed)|other (duties|tasks|initiatives|projects)|etc)\b/i.test(line)) return false;
+            const openings = bullets.map(b => _factWords(b)[0]);
+            const lost = _wordsNotIn(line, bullets.join(' ')).filter(w => !openings.some(o => _sameLevelVerb(o, w)));
+            return lost.length > _wordsNotIn(bullets.join(' '), line).length;
+        }
         // True when only the opening verb changed, and to one at the same level.
         function _isSameWork(rewrite, original) {
             const a = _factWords(rewrite), b = _factWords(original);
@@ -10887,15 +10895,17 @@ Return ONLY valid JSON, with no code fences or notes, one entry per bullet:
                     if (w.filter(x => said.has(_factKey(x))).length >= w.length / 2) lost.push({ ri, line: l });
                 }
             }
-            // A figure the person gave for this work must not disappear, wherever the writer or the check lost it.
+            // A figure or any other part of the person's line must not disappear, wherever the writer or the check
+            // lost it. The person's own line replaces the bullet.
             bulletSets.forEach((set, ri) => {
                 const used = new Set();
                 set.forEach((bullet, bi) => {
                     const line = _closestLine(bullet, lines[ri]);
                     if (!line || used.has(line)) return;
-                    const have = new Set(_figures(set.filter(b => _closestLine(b, lines[ri]) === line).join(' ')));
+                    const written = set.filter(b => _closestLine(b, lines[ri]) === line);
+                    const have = new Set(_figures(written.join(' ')));
                     const own = _lineAsBullet(line);
-                    if (_figures(line).some(f => !have.has(f)) && !/\b(I|me|my|we|our|us)\b/i.test(own) && own.split(' ').length <= 50) {
+                    if ((_figures(line).some(f => !have.has(f)) || _leavesOutPart(own, written)) && !/\b(I|me|my|we|our|us)\b/i.test(own) && own.split(' ').length <= 50) {
                         set[bi] = own;
                         changed[ri].add(bi);
                         used.add(line);
@@ -10947,6 +10957,27 @@ Return ONLY valid JSON, with no code fences or notes, one entry per bullet:
                 if (text && !shown.includes(text)) shown.push(text);
             }
             return shown.map(t => t.replace(/[.;,]?$/, '.'));
+        }
+
+        // Adds the person's own lines that no bullet covers, until each job has max bullets. Lines with a figure go first.
+        // Lines that start with a label ("Tools: ..."), use I or we, or run past 50 words are left out.
+        function _fillBullets(roles, bulletSets, max) {
+            roles.forEach((role, ri) => {
+                const set = bulletSets[ri];
+                if (!set || !set.length) return;
+                const lines = _profileLines(role.description);
+                const used = new Set(set.map(b => _closestLine(b, lines)));
+                const said = new Set(set.flatMap(_factWords).map(_factKey));
+                const missing = lines.filter(l => {
+                    const own = _lineAsBullet(l), words = _factWords(own), count = own.split(' ').length;
+                    return !used.has(l) && count >= 4 && count <= 50 && !/\b(I|me|my|we|our|us)\b/i.test(own)
+                        && !/^[^:]{1,40}:\s/.test(own) && words.filter(w => said.has(_factKey(w))).length < words.length * 0.8;
+                });
+                const withFigure = missing.filter(l => /(?<![A-Za-z\d])\d/.test(l)); // not the 3 in "S3"
+                for (const l of [...withFigure, ...missing.filter(x => !withFigure.includes(x))]) {
+                    if (set.length < max) set.push(_lineAsBullet(l));
+                }
+            });
         }
 
         // The summary's first sentence, written by code so the years are never tied to a skill, industry or type of work.
@@ -11754,6 +11785,7 @@ Return ONLY valid JSON:
                 const summaryParts = _summaryAchievements(await _fixSummaryLength(summarySection));
                 const achievements = await _checkBulletsAgainstProfile(allRoles, allBullets,
                     allRoles.map((r, i) => i < recentRoles.length ? 6 : 5), isCurrent, summaryParts.rest);
+                _fillBullets(recentRoles, allBullets, 6);
                 await _fixRepeatedVerbs(allBullets, isCurrent);
                 const checkedSummary = _capCompetencies(_onlyProfileSkills(
                     _withCheckedSummary(summaryParts, experienceArray, achievements), profileForResume.skills, experienceArray));
