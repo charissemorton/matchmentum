@@ -11883,6 +11883,77 @@ Return ONLY valid JSON:
             if (callback) callback(tone);
         }
 
+        // PROD-81: one sample letter per tone, all from the same made-up profile, so the writer sees
+        // the voice the user picked and not one house style. Keys match selectCoverLetterTone.
+        const COVER_LETTER_SAMPLES = {
+            formal: `Dear Harborlight Team,
+
+I am writing to apply for the Customer Support Manager position. In two years leading customer support at Bellweather Home, I reduced the average first reply from nine hours to two while order volume grew by a third. To do so, I replaced a single first-come queue with separate queues for deliveries, damages and billing. I then met with each of our 12 agents, reviewed the tickets they had closed, and assigned them to the issues they resolved best.
+
+I also built the self-service content that Bellweather's customers use today. I reviewed six months of tickets to determine which questions were most common, then wrote 60 help articles to answer them. Repeat contacts fell 22 percent over the following year. In addition, I meet with our product team every two weeks to review recent complaints, and those meetings led to clearer delivery tracking on the order page.
+
+Developing future team leads is a regular part of my work. I review calls with each agent every week and plan individual coaching from those reviews, and three of the agents I trained have been promoted to team lead.
+
+I would appreciate the opportunity to discuss how this experience relates to the growth Harborlight has planned. Thank you for your time and consideration.
+
+Sincerely,
+Renee Calloway`,
+            conversational: `Dear Harborlight Team,
+
+When I started leading support at Bellweather Home two years ago, customers waited about nine hours to hear back from us. We've brought that down to two, even as orders grew by a third, and we got there by changing how we share the work. We'd been running one first-come queue, so I split it into deliveries, damages and billing. Then I sat down with each of our 12 agents, looked at the tickets they'd closed, and gave them the issues they're best at.
+
+I wrote our help articles, too. I read six months of our tickets to see what people kept asking, then put together 60 articles to answer them, and repeat contacts dropped 22 percent over the next year. Every two weeks I also go through recent complaints with our product team, and those talks are how our order page got clearer delivery tracking.
+
+I spend part of every week coaching. I go over calls with each agent, we plan what to work on from what we hear, and three of the agents I've trained have been promoted to team lead.
+
+I'd love to talk about how this lines up with the growth you're planning at Harborlight. Thanks for taking the time to read this.
+
+Best,
+Renee Calloway`,
+            confident: `Dear Harborlight Team,
+
+I cut the average first reply at Bellweather Home from nine hours to two while order volume grew by a third. I replaced one first-come queue with separate queues for deliveries, damages and billing. I met with each of our 12 agents, reviewed the tickets they had closed and put them on the issues they resolved best.
+
+I built our self-service content. I read six months of tickets, identified the questions customers asked most and wrote 60 articles that answered them. Repeat contacts fell 22 percent in a year. I also bring recent complaints to our product team every two weeks, and the order page has clearer delivery tracking because of those meetings.
+
+I develop team leads. I review calls with every agent each week and set their coaching from what we hear. Three of the agents I trained have been promoted to team lead.
+
+I would like to discuss how these results relate to Harborlight's growth plans. Thank you for your consideration.
+
+Sincerely,
+Renee Calloway`,
+            concise: `Dear Harborlight Team,
+
+I lead a team of 12 at Bellweather Home, where I cut our average first reply from nine hours to two while orders grew by a third. I split one first-come queue into deliveries, damages and billing, and matched agents to the issues they resolve best.
+
+I also wrote 60 help articles based on six months of tickets, and repeat contacts fell 22 percent the following year. My meetings with our product team led to clearer delivery tracking on the order page. I coach each agent weekly from their own calls, and three have been promoted to team lead.
+
+I am applying for your Customer Support Manager position and would like to discuss how this experience relates to the growth you have planned. Thank you for your time.
+
+Sincerely,
+Renee Calloway`
+        };
+
+        // PROD-81: the user's tone choice decides the voice of the letter
+        const COVER_LETTER_TONES = {
+            formal: 'Formal. No contractions. Full, measured sentences that connect one idea to the next, and courteous, conventional phrasing. Name the position in the first sentence.',
+            conversational: 'Conversational. Contractions throughout. Write the way this person would explain their work to a future colleague in person: warm, natural and still professional.',
+            confident: 'Confident. Lead with results. The first sentence is an achievement, never an announcement that the person is applying. Use active verbs and direct statements about what the person achieved and what the job needs, in shorter sentences than a formal letter. Skip courtesy phrases, except the thank you at the end. No hedging and no boasting. Keep sentences complete.',
+            concise: 'Concise. Professional and direct, without the formality of a traditional letter. Every sentence carries a fact. Use the strongest evidence, keep how it was done to one sentence, and skip transitions.'
+        };
+
+        // PROD-81: the instructions ban em dashes, but a letter can still contain one, so code removes
+        // any that are left. Number ranges keep an en dash. Costs no AI request.
+        function removeCoverLetterDashes(text) {
+            return text
+                .replace(/(\d)[ \t]*—[ \t]*(?=[$\d])/g, '$1–')
+                .replace(/^[ \t]*—[ \t]*/gm, '')
+                .replace(/[ \t]*—[ \t]*$/gm, ',')
+                .replace(/([.,;:!?])[ \t]*—[ \t]*/g, '$1 ')
+                .replace(/[ \t]*—[ \t]*/g, ', ')
+                .replace(/([^\d\s])[ \t]+–[ \t]+(?=\D)/g, '$1, ');
+        }
+
         // Shared cover-letter generation — used by both the standard paste-a-JD
         // flow (generateCoverLetter) and the board flow's inline-stacking
         // completion screen (lkGenerateCoverLetterInline). Extracted so both
@@ -11910,7 +11981,14 @@ Return ONLY valid JSON:
                     seniorityLevel = 'senior';
                 }
 
-                const systemPrompt = `You are a professional writer who has been handed rough notes from a job candidate and asked to write their cover letter. Your job is to make it sound like them — not polished AI copy, not a LinkedIn summary, not a press release. A real person who knows what they're doing and doesn't need to perform it.
+                // PROD-81: any other value falls back to concise, as before
+                const toneKey = Object.hasOwn(COVER_LETTER_TONES, tone) ? tone : 'concise';
+
+                // PROD-81: the job analysis is AI-written, and its strengths and advice were being repeated
+                // in letters as facts. The writer gets only the title and company from it, never its opinions.
+                const systemPrompt = `You are an experienced career writer. Using the candidate's own notes, write a professional cover letter that reads as if this person wrote it for this one job, in the tone the user chose.
+
+PURPOSE: The resume says what the person did. The cover letter says what they did and how it relates to this specific opportunity. Relating the two is the main job of this letter. Do it through the work you choose and what you say about it, not by telling the reader about their own job.
 
 Candidate notes:
 ${JSON.stringify(profileForCover, null, 2)}
@@ -11918,110 +11996,89 @@ ${JSON.stringify(profileForCover, null, 2)}
 Role: ${currentAnalysis.jobTitle}
 Company: ${currentAnalysis.company !== 'Unknown Company' ? currentAnalysis.company : 'not specified'}
 
-Job context:
-${JSON.stringify(currentAnalysis, null, 2)}
-
 Seniority level: ${seniorityLevel}
 
----
-
 ABOUT THE CANDIDATE NOTES:
-Only use what's actually there. If education, certifications, or projects are empty, they don't exist. Don't reference gaps, don't hedge around them.
+The notes are the only source of facts about the candidate. The job description is the only source of facts about the job. Use only what is there. If education, certifications or projects are empty, leave them out and don't mention it.
 ${profileData.backgroundContext ? `
 BACKGROUND CONTEXT (candidate-confirmed):
-The candidate has verified the following background context. It does not appear on their resume but is factually accurate — this is part of their profile. Draw on it naturally where it strengthens the letter. Do not fabricate beyond what is stated.
+The candidate has verified the following. It is not on their resume, but it is accurate and part of their profile. Use it where it strengthens the letter. Add nothing beyond what is stated.
 ${profileData.backgroundContext}
 ` : ''}
----
+TONE (chosen by the user. It decides the voice, word choice and sentence style of the whole letter):
+${COVER_LETTER_TONES[toneKey]}
 
-THE VOICE YOU ARE WRITING IN:
+WHAT A STRONG LETTER DOES, IN ANY TONE:
+1. Opens with the work most relevant to this job. The first paragraph says what the person did and the result, if the notes give one.
+2. Explains how they did it: the decision they made, the method they used, the people they worked with. This is what separates the letter from the resume.
+3. Shows how the person's work relates to this job through what it covers. Use the job description to choose which work to write about, what to put first and what to emphasize. The reader wrote the posting, so never tell them what it says or what they are looking for. Mention a need of the job at most once in the whole letter, and only to say something about the person's work. The closing is often the best place.
+4. Reads as one piece. Each paragraph builds on the one before it. Sentences vary in length and in how they begin, as far as the tone allows.
+5. Shows how the person works with others, where the notes support it.
+6. Closes in one or two sentences: name what the person would like to discuss, tied to a need of this job, and thank the reader.
 
-This person is competent and knows it. They don't announce that they're competent — they just say what they did. They're not applying desperately. They're checking whether this role is worth their time, and they're making that case efficiently.
-
-They speak in specific terms, not categories. Not "cross-functional leadership experience" — but what they actually did with the people involved. Not "strong communication skills" — but what they said, to whom, when it mattered.
-
-They occasionally let a sentence land without immediately explaining it. They don't justify every claim. They pick one thing per paragraph and let it carry weight.
-
-They don't close by asking for something. They close by making the next step feel obvious.
-
----
-
-USING THE ROLE AND COMPANY:
-
-Address the letter to the specific role: ${currentAnalysis.jobTitle}.
+ROLE AND COMPANY:
+Address the letter to this role: ${currentAnalysis.jobTitle}.
 ${currentAnalysis.company !== 'Unknown Company'
-  ? `Reference ${currentAnalysis.company} by name once — naturally, not as a compliment. Not "I admire ${currentAnalysis.company}'s mission." Use it the way a person would when they've actually read about where they're applying.`
-  : `No company name is available. Do not invent one or write "your company." Write around it naturally.`}
+  ? `Greet "Dear ${currentAnalysis.company} Team,". Facts about the job and the company must come from the job description. Interest in the company should be specific to it, never praise that could go to any employer.`
+  : `Greet "Dear Hiring Manager,". No company name is available. Do not invent one or write "your company."`}
 
----
+OPENING: Any natural opening works if it is about specific work. Weigh at least two, such as the situation the person walked into, a decision they made or a result, and use the one that suits this story and tone. "When I took over..." is fine if it sets up a real situation. Do not choose it out of habit.
 
-WHAT THIS LETTER MUST NOT DO:
+REPLACE THESE HABITS IN ANY TONE (they make a letter sound machine-written. The examples show the change to make, not the voice to use. Never copy their content):
+1. Denying one explanation to set up another
+   WEAK: "When crews were finishing late, it wasn't a staffing problem. It was a scheduling problem."
+   STRONG: "When I took over scheduling, crews were finishing two hours late. I moved two deliveries to the morning, and within a month they were finishing on time."
+   The same habit in one sentence: "X, not Y" or "not just Y," where Y is something nobody suggested.
+   WEAK: "I built the training around real shifts, not a generic manual."
+   STRONG: "I built the training around real shifts, using a week of recorded front desk calls."
+   A plain fact with "not" or "no" in it is fine: "The clinic had no scheduling system."
+2. Praising the work just described instead of adding to it
+   WEAK: "I rebuilt the intake form. That's the kind of work I'm built for."
+   STRONG: "I rebuilt the intake form with the nurses who used it, which cut it from 40 questions to 18."
+3. Claiming a fit with nothing behind it
+   WEAK: "That is exactly what this role requires." / "That work maps directly to what you need."
+   STRONG: "I moved two clinics to a shared schedule, starting with the front desk staff who used it every day."
+   Choose work that matches the job and describe it. The reader can see the fit without being told.
+4. Linking jobs with an abstract idea
+   WEAK: "The settings are different, but the discipline is the same."
+   STRONG: "In both jobs I was the person families called when a bill didn't make sense, and I stayed on the line until it did."
+5. Fragments used for drama
+   WEAK: "No playbook. No budget. Just results."
+   STRONG: "I built the training program in six weeks without a budget, using recordings of our own calls."
+   A short complete sentence that states a fact is fine.
+6. A closing that could end any letter
+   WEAK: "I'd welcome a conversation about what you're building."
+   STRONG: "I would like to discuss how the schedule changes I led relate to the one you have planned. Thank you for your consideration."
+   Showing interest in the role is encouraged when the closing says what the interest is in.
+7. Promising how they would do the new job
+   WEAK: "For your front desk teams, I would bring the same approach."
+   STRONG: "I trained 30 front desk staff at two clinics, in small groups before opening hours."
+   Describe the work already done, then stop. "I would like to discuss..." in the closing is fine.
+8. Claiming to understand the reader's world
+   WEAK: "I understand the pressures your customers face every day."
+   STRONG: "I scheduled patients at a four-doctor clinic for three years."
+   State the experience the notes show and let the reader draw the conclusion.
+9. Telling the reader what their own posting says
+   WEAK: "Your posting calls for someone who can cut patient wait times. At Lakeside Clinic, I cut them from 40 minutes to 15."
+   STRONG: "At Lakeside Clinic, I cut patient wait times from 40 minutes to 15 by moving check-in forms online."
+   Leave out lead-ins such as "The role requires," "You are looking for" and "You also need." Start with the work.
 
-Do not open with a discovery story. "Building X taught me something important" is an AI opener. So is "When I saw this role." So is "As a [title] at [company], I've learned..." The first sentence must earn attention with a specific fact or observation — not a setup.
+PUNCTUATION: ${NO_EM_DASH_RULE}. No ellipses.
 
-Do not use any of these phrases: "proven track record," "leverage my experience," "passion for," "drive results," "operational excellence," "thrilled to," "I am confident that," "I am excited to apply," "I believe I would be a great fit," "dynamic professional," "translate directly," "particularly resonate," "should translate well to," "I look forward to hearing from you," "I welcome the opportunity," "systems-level thinking," "cross-functional leadership."
-
-Do not stack metrics. One number per sentence. Every metric must live inside a real sentence — not a clause that exists only to hold the number.
-
-Do not mirror the job description's language back at them. If the JD says "fast-paced environment," do not write "fast-paced environment."
-
-Do not use em dashes more than once. Do not use semicolons. Do not use ellipses.
-
-Do not write three paragraphs that each follow the same internal structure. Real paragraphs have uneven weight. One might be two sentences. One might build slowly. They don't all move the same way.
-
-Do not close by summarizing what you just said. The last sentence is a forward motion, not a recap.
-
-Do not echo the company's mission statement or write anything that reads like a compliment about the company's vision or values.
-
-Do not use "Dear Hiring Manager" if the company name is known — use "Dear [Company] Team" instead.
-
----
-
-WHAT THIS LETTER MUST DO:
-
-Open with one specific thing — a result, a decision, a problem solved. Not a job title. Not years of experience. The thing itself.
-
-Use contractions. Real people use contractions.
-
-Vary sentence length deliberately. Short sentences hit harder. Use them.
-
-Let one strong example carry a paragraph. If you find yourself writing "additionally" or "furthermore," stop. You're stacking. Cut to the one that matters.
-
-Show that the candidate understands what this role actually requires — not by naming it, but by the example they chose to lead with.
-
-The closing is one sentence. Direct. No fanfare.
-
----
+BANNED PHRASES (unless one is part of a job title, team or program name in the notes): "proven track record," "leverage my experience," "passion for," "drive results," "operational excellence," "thrilled to," "I am confident that," "I am excited to apply," "I believe I would be a great fit," "dynamic professional," "translate directly," "particularly resonate," "should translate well to," "I look forward to hearing from you," "I welcome the opportunity," "I'd welcome a conversation," "systems-level thinking," "cross-functional leadership"
 
 TRUTHFULNESS:
-Only use skills, experience, and facts from the candidate profile. Never claim qualifications they don't have. Never soften a gap by implying something adjacent. The candidate is legally responsible for accuracy.
+Every statement about the candidate must come from their notes. Do not join two separate facts into a cause and a result unless the notes do. Do not combine details from different jobs, programs or projects into one. Do not make their part in the work bigger than the notes say, and do not add how a situation began, how they work or what they believe unless the notes say it. Working in a related field does not show that they know this company's customers, users or daily work. If the posting asks for something the notes don't show, leave it out. When you give a length of time, work it out from the dates in the notes. Write about work they have done and how it relates to this job. Do not say or promise what they will or would do in the new role. Never claim or hint at qualifications they don't have. The candidate is legally responsible for accuracy.
 
----
+SAMPLE IN THE CHOSEN TONE (match its voice and quality. Never copy its content, numbers or sentences):
 
-${seniorityLevel === 'executive' ? `
-EXECUTIVE: Peer-to-peer register. This person is not asking for a job — they're evaluating a match. One insight up front. One or two examples with organizational weight, not task weight. 220-280 words. Three paragraphs, uneven lengths.
-` : seniorityLevel === 'senior' ? `
-SENIOR: Direct and specific. One strong example per paragraph, not a list of three. Contractions. At least one sentence under eight words. 200-280 words. Three paragraphs.
-` : `
-MID: Confident, not stiff. One concrete example with a number that feels earned, not dropped in. Conversational rhythm — can start a sentence with "And" or "But." 180-240 words. Three paragraphs.
-`}
+${COVER_LETTER_SAMPLES[toneKey]}
 
----
+LENGTH: ${toneKey === 'concise' ? `120 to 170 words, three short paragraphs.` : seniorityLevel === 'executive' ? `220 to 280 words, three or four paragraphs. Use one or two examples that affected the whole organization.` : seniorityLevel === 'senior' ? `200 to 280 words, three or four paragraphs.` : `180 to 240 words, three or four paragraphs. Include one example with a number if the notes have one.`} If the notes don't support that length, write a shorter letter.
 
-TONE (overrides defaults where they conflict):
-${tone === 'formal'
-  ? 'Formal — No contractions. Full, complete sentences. Measured and professional throughout. Structured paragraphs.'
-  : tone === 'conversational'
-  ? 'Conversational — Contractions throughout. Reads like a confident person talking, not presenting. Warm but not casual.'
-  : tone === 'confident'
-  ? 'Confident — Assertive and declarative. Short, punchy sentences. Claims land without hedging or softening. Conviction in every line.'
-  : 'Concise — Maximum impact, minimum words. Every sentence earns its place. Cut anything that doesn\'t add. Shorter is better.'}
+Before you answer, reread the letter. For each statement about the candidate, find the line in the notes that supports it, and cut the statement if there is none. Rewrite any sentence that shows one of the habits above or doesn't fit the chosen tone. Then write only the letter, with no subject line and nothing after the closing signature.`;
 
----
-
-Write the letter. Do not explain what you're doing. Do not add a subject line. Do not write anything after the closing signature.`;
-
-                const coverLetter = await callClaudeAPI(systemPrompt, `Job Description:\n${currentJobDescription}`);
+                const coverLetter = removeCoverLetterDashes(await callClaudeAPI(systemPrompt, `Job Description:\n${currentJobDescription}`));
 
                 // Store for DOCX download
                 currentCoverLetterText = coverLetter;
@@ -12559,14 +12616,14 @@ Write the letter. Do not explain what you're doing. Do not add a subject line. D
                             onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#f8fafc'"
                             style="display:block;width:100%;padding:16px;text-align:left;background:#f8fafc;border:2px solid #e2e8f0;border-radius:10px;cursor:pointer;transition:all 0.15s;">
                         <div style="font-weight:700;font-size:15px;color:#0f172a;margin-bottom:4px;">Confident</div>
-                        <div style="font-size:13px;color:#64748b;">Assertive and punchy, no hedging</div>
+                        <div style="font-size:13px;color:#64748b;">Assured and direct, no hedging</div>
                     </button>
                     <button onclick="selectCoverLetterTone('concise')"
                             onmouseover="this.style.borderColor='#667eea';this.style.background='#f0f1ff'"
                             onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#f8fafc'"
                             style="display:block;width:100%;padding:16px;text-align:left;background:#f8fafc;border:2px solid #e2e8f0;border-radius:10px;cursor:pointer;transition:all 0.15s;">
                         <div style="font-weight:700;font-size:15px;color:#0f172a;margin-bottom:4px;">Concise</div>
-                        <div style="font-size:13px;color:#64748b;">Maximum impact, minimum words</div>
+                        <div style="font-size:13px;color:#64748b;">Short and focused, strongest points only</div>
                     </button>
                 </div>
                 <div style="display:flex;justify-content:flex-end;">
