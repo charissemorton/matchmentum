@@ -12000,44 +12000,75 @@ Renee Calloway`
             return { lines, text: parts.join('\n\n') };
         }
 
-        function _letterCheckPrompt(sentences, evidence, known) {
-            const list = sentences.map((s, i) => {
-                const words = _wordsNotIn(s, known).map(w => w.replace(/[.!?]+$/, '')).filter(w => !_LETTER_LINKS.has(_factKey(w)));
-                return `${i + 1}. ${s}` + (words.length ? `\n   Words the profile and posting don't use: ${words.join(', ')}` : '');
-            }).join('\n');
-            return `You are fact-checking a cover letter against the person's own profile. They will be asked about it in an interview and are responsible for every word, so anything about them that the profile doesn't say must come out. The job posting is in the next message.
+        // Words in a sentence that the profile doesn't use, so the check has to rule on each one.
+        const _NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+        function _wordsToRule(sentence, evidence) {
+            const digits = new Set(_figures(evidence.text));
+            return [...new Set(_wordsNotIn(sentence, evidence.text).map(w => w.replace(/^["'\u201c\u2018]+|[.!?"'\u201d\u2019]+$/g, '')))]
+                .filter(w => w && !_LETTER_LINKS.has(_factKey(w.replace(/['\u2019].*$/, ''))) && !_figures(w).length
+                    && !digits.has(String(_NUMBER_WORDS.indexOf(w.toLowerCase()))));
+        }
+
+        // "eight" or "80-plus" on its own, when the profile has the same number
+        function _isBackedNumber(phrase, evidence) {
+            const word = _NUMBER_WORDS.indexOf(phrase);
+            const digits = word > -1 ? String(word) : (phrase.match(/^(\d+(?:[.,]\d+)*)(?:\+|%|-plus| percent)?$/) || [])[1];
+            return digits !== undefined && _figures(evidence.text).includes(digits);
+        }
+
+        // items: [{ id, text, words }]
+        function _letterCheckPrompt(items, evidence) {
+            const list = items.map(x => `${x.id}. ${x.text}\n   Words to rule on: ${x.words.join(', ') || 'none'}`).join('\n');
+            return `You are fact-checking a cover letter against the person's own profile. They will be asked about it in an interview and are responsible for every word, so anything about them that the profile doesn't say must come out. The job posting is in the next message. It says what the job needs, never what the person has done.
 
 PROFILE (numbered lines):
 ${evidence.text}
 
-LETTER, ONE SENTENCE PER NUMBER:
+LETTER SENTENCES TO CHECK:
 ${list}
 
-FOR EACH SENTENCE, find the profile lines it is based on, then go through it phrase by phrase. Under some sentences is a list of words that appear in neither the profile nor the posting. For each one, decide: it is the same meaning in other words, or ordinary letter wording that states no fact, or it is an unsupported fact.
+WORK THROUGH EACH SENTENCE IN THIS ORDER:
+1. "lines": the profile lines it is based on.
+2. "words": the profile doesn't use the words listed under the sentence. Rule on every one of them:
+   - "same": it says what a profile line says, in other words. "created" for "built" is the same
+   - "ordinary": it links, thanks, names the role or company, or says the person wants to discuss something. It states no fact about them
+   - "new": it adds a fact, however small. "inherited", "from scratch" and "tracked" are new unless a line says so
+3. "joined": does the sentence attach a number, group of people, place, tool or result from one line to different work from another line? If so, copy the attached words here. Two separate facts simply listed in one sentence are not joined.
+4. "unsupported": every phrase that has to come out, including each new word and anything joined.
+5. "fixed": the corrected sentence.
 
 NOT SUPPORTED unless a profile line states it:
-- A step, method or detail of how the work was done ("mapped each team's process", "met with every stakeholder", "from scratch")
-- How a situation began, or what was missing before ("no one owned it", "teams had no process to follow")
-- A result, purpose or benefit, including tracking or measuring something
-- What the person knows, understands, believes, prefers or always does ("I understand how clinics run", "I know how teams think about change", "I build training around the people who use it")
+- A step, method or detail of how the work was done
+- How a situation began, or what was missing before
+- A result, purpose or benefit, including tracking or measuring something. A posting that asks for it is not proof the person did it
+- What the person knows, understands, believes, prefers or always does
 - Experience with the reader's customers, users or industry that the profile doesn't show. Working in a related field is not the same thing
 - A bigger part in the work than the line gives (the line says "worked on", "supported" or "represented", the letter says "owned" or "led")
-- Two separate facts joined into one: a result credited to different work, a number from one line attached to another, or people, teams or places from one job placed in another
+- One example turned into a general claim (the line describes one tool, the letter says "system deployments" or "rollouts")
 - A count of years that the dates don't support
 - A fact about the job or company that the posting doesn't state
 
 SUPPORTED, so never list these:
 - Leaving a detail out
-- The same meaning in other words, a different tense, or a different verb for the same level of responsibility (led, managed, ran)
+- A summary that several lines show is true, such as "I have trained staff at three companies" when three roles say so
+- The same meaning in other words, a different tense, a number written as a word, or a different verb for the same level of responsibility (led, managed, ran)
 - Naming the role or company, applying for the job, saying the work relates to the job, or wanting to discuss it
 - Thanking the reader, and ordinary linking words
 
-For a sentence with an unsupported phrase, write "fixed": the same sentence with only that phrase removed or returned to what the profile line says. Keep every supported fact and number. Add nothing new. Keep the first person, the tone, and any contractions, and make sure it reads naturally after the sentence before it. If nothing supported is left, make "fixed" an empty string and the sentence will be removed. If a sentence is fine on its own but refers back to something you removed, give it an empty "unsupported" list and a "fixed" that reads correctly. For any other sentence, "unsupported" is an empty list and "fixed" is an empty string. No em dashes.
+WRITING "fixed": the same sentence with only the unsupported phrases removed or returned to what the profile line says. Keep every supported fact and number. Add nothing new. Keep the first person, the tone and any contractions. Never repeat what another sentence in the letter already says. If nothing supported is left, make "fixed" an empty string and the sentence will be removed. If a sentence is fine but refers back to something you removed, give it an empty "unsupported" list and a "fixed" that reads correctly. For any other sentence, "unsupported" is an empty list and "fixed" is an empty string. No em dashes.
 
-In "unsupported", copy each phrase exactly as it appears in the sentence, with no comments. Use no double quotes inside any value.
+EXAMPLE, from a different person. Profile lines: "1.1 Scheduled 14 drivers across two depots", "1.2 Trained new drivers on the delivery app". Letter sentences:
+1. I took over a struggling schedule for 14 drivers across two depots and kept routes on time.
+2. I also taught 14 new drivers to use the delivery app.
+3. I'd like to talk about how this fits your dispatch team.
+Answer:
+[{"id": 1, "lines": ["1.1"], "words": [["took", "new"], ["struggling", "new"], ["schedule", "same"], ["kept", "new"], ["routes", "new"], ["time", "new"]], "joined": "", "unsupported": ["took over a struggling schedule", "and kept routes on time"], "fixed": "I scheduled 14 drivers across two depots."},
+{"id": 2, "lines": ["1.2", "1.1"], "words": [["taught", "same"]], "joined": "14", "unsupported": ["14"], "fixed": "I also taught new drivers to use the delivery app."},
+{"id": 3, "lines": [], "words": [["like", "ordinary"], ["talk", "ordinary"], ["fits", "ordinary"], ["dispatch", "ordinary"], ["team", "ordinary"]], "joined": "", "unsupported": [], "fixed": ""}]
 
-Return ONLY valid JSON, with no code fences or notes, one entry per sentence, in order:
-[{"id": 1, "lines": ["1.2"], "unsupported": [], "fixed": ""}]`;
+Copy each phrase in "unsupported" and "joined" exactly as it appears in the sentence, with no comments. Use no double quotes inside any value.
+
+Return ONLY valid JSON in that format, with no code fences or notes, one entry per sentence, in order.`;
         }
 
         // The person's own line as a sentence they could say: "Built a tracker" becomes "I built a tracker."
@@ -12051,37 +12082,63 @@ Return ONLY valid JSON, with no code fences or notes, one entry per sentence, in
 
         // Linking words a corrected sentence may add. Any other new word must come from the profile lines it cites.
         const _LETTER_LINKS = new Set('i my me we our us also then there this these those have has had was were is are am been be it both each while where when who which and with work experience role include including'.split(' ').map(_factKey));
-        function _letterFixHolds(fixed, sentence, cited, phrases) {
+        function _hasPhrase(text, phrase) {
+            const t = text.toLowerCase(), i = t.indexOf(phrase);
+            if (i === -1) return false;
+            return new RegExp(`(^|[^a-z0-9])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`).test(t);
+        }
+        function _letterFixHolds(fixed, sentence, cited, phrases, joined) {
             const from = `${sentence} ${cited.join(' ')}`;
             const have = new Set(_figures(from));
-            const low = fixed.toLowerCase();
-            const backed = cited.join(' ').toLowerCase();
+            const backed = cited.join(' ');
             return _figures(fixed).every(f => have.has(f))
-                && !phrases.some(p => low.includes(p) && !backed.includes(p))
+                && !phrases.some(p => _hasPhrase(fixed, p) && !_hasPhrase(backed, p))
+                && !(joined && _hasPhrase(fixed, joined))
                 && !_wordsNotIn(fixed, from).some(w => !_LETTER_LINKS.has(_factKey(w.replace(/['\u2019].*$/, ''))));
+        }
+        // True when two sentences say mostly the same thing.
+        function _saysSame(a, b) {
+            const x = new Set(_factWords(a).map(_factKey)), y = new Set(_factWords(b).map(_factKey));
+            return [...x].filter(k => y.has(k)).length / Math.min(x.size || 1, y.size || 1) >= 0.6;
+        }
+
+        // True when removing sentence i leaves its paragraph empty, or the letter without its opening sentence.
+        function _letterNeedsLine(body, shown, i) {
+            if (i === 0) return true;
+            let from = 0;
+            for (const p of body) {
+                if (i < from + p.length) return shown.slice(from, from + p.length).every(s => !s);
+                from += p.length;
+            }
+            return false;
         }
 
         // Checks a finished letter against the profile and returns the letter to show. One AI request, and one retry
-        // if the reply fails, stalls or skips a sentence. Unsupported parts are corrected or removed. checked is false
+        // for any sentence the reply fails, stalls on or skips. Unsupported parts are corrected or removed. checked is false
         // when some sentences could not be checked, so the page can tell the user.
         async function _checkLetterAgainstProfile(letter, profile, posting) {
             const { greeting, body, signature } = _letterParts(letter);
             const sentences = body.flat();
-            if (!sentences.length) return { letter, checked: false };
+            if (!sentences.length) return { letter, checked: false, removed: [], cut: 0 };
             const evidence = _letterEvidence(profile);
-            const known = `${evidence.text}\n${posting}`;
-            const figures = new Set(_figures(known));
-            const prompt = _letterCheckPrompt(sentences, evidence, known);
+            const figures = new Set(_figures(`${evidence.text}\n${posting}`));
+            const items = sentences.map((text, i) => ({ id: i + 1, text, words: _wordsToRule(text, evidence) }));
 
-            const entries = new Map();
-            for (let attempt = 1; attempt <= 2 && entries.size < sentences.length; attempt++) {
+            // An answer that skips a word it was asked about counts only if the second try skips it too
+            const entries = new Map(), partial = new Map();
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                const open = items.filter(x => !entries.has(x.id));
+                if (!open.length) break;
                 let timer;
                 try {
-                    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took over 45 seconds')), 45000); });
-                    const reply = await Promise.race([callClaudeAPI(prompt, `Job Description:\n${posting}`), late]);
+                    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took over 60 seconds')), 60000); });
+                    const reply = await Promise.race([callClaudeAPI(_letterCheckPrompt(open, evidence), `Job Description:\n${posting}`), late]);
                     for (const e of _parseJsonEntries(reply)) {
-                        const id = parseInt(e.id, 10);
-                        if (id >= 1 && id <= sentences.length && Array.isArray(e.unsupported) && !entries.has(id)) entries.set(id, e);
+                        const item = open.find(x => x.id === parseInt(e.id, 10));
+                        if (!item || !Array.isArray(e.unsupported)) continue;
+                        const ruled = new Set((Array.isArray(e.words) ? e.words : []).map(w => _factKey(Array.isArray(w) ? w[0] : '')));
+                        if (item.words.filter(w => !ruled.has(_factKey(w))).length <= item.words.length / 4) entries.set(item.id, e);
+                        else partial.set(item.id, e);
                     }
                 } catch (e) {
                     console.warn(`PROD-80: cover letter check failed (attempt ${attempt} of 2)`, e);
@@ -12089,30 +12146,86 @@ Return ONLY valid JSON, with no code fences or notes, one entry per sentence, in
                     clearTimeout(timer);
                 }
             }
+            partial.forEach((e, id) => { if (!entries.has(id)) entries.set(id, e); });
 
-            const used = new Set();
+            const standIns = [], removed = [];
             const shown = sentences.map((sentence, i) => {
                 const entry = entries.get(i + 1);
                 // A figure found in neither the profile nor the posting never stays, whatever the reply says
                 const badFigure = _figures(sentence).some(f => !figures.has(f));
                 if (!entry && !badFigure) return sentence;
                 const cited = (entry && Array.isArray(entry.lines) ? entry.lines : []).map(id => evidence.lines[String(id).trim()]).filter(Boolean);
-                const phrases = (entry ? entry.unsupported : []).map(p => String(p).toLowerCase().trim()).filter(Boolean);
+                const phrases = (entry ? entry.unsupported : []).map(p => String(p).toLowerCase().trim()).filter(p => p && !_isBackedNumber(p, evidence));
+                // A word ruled new must come out, even if the reply forgot to list it
+                (entry && Array.isArray(entry.words) ? entry.words : []).forEach(w => {
+                    const word = Array.isArray(w) && w[1] === 'new' ? String(w[0]).toLowerCase().trim() : '';
+                    if (word && _hasPhrase(sentence, word) && !phrases.some(p => p.includes(word))) phrases.push(word);
+                });
+                const joined = String((entry && entry.joined) || '').toLowerCase().trim();
+                if (joined && !phrases.some(p => p.includes(joined))) phrases.push(joined);
                 const fixed = removeCoverLetterDashes(String((entry && entry.fixed) || '').trim());
                 if (!phrases.length && !badFigure && !fixed) return sentence;
-                if (fixed && _letterFixHolds(fixed, sentence, cited, phrases) && _figures(fixed).every(f => figures.has(f))) return fixed;
+                removed.push(...(phrases.length ? phrases : badFigure ? [sentence] : []));
+                if (fixed && _letterFixHolds(fixed, sentence, cited, phrases, joined) && _figures(fixed).every(f => figures.has(f))) return fixed;
                 if (!phrases.length && !badFigure) return sentence;
-                if (!fixed && !badFigure) return '';
-                // The correction added something of its own, so the person's own line stands in
-                const line = cited.find(l => !used.has(l) && _lineAsSentence(l));
-                if (!line) return '';
-                used.add(line);
-                return _lineAsSentence(line);
+                standIns.push({ i, cited });
+                return '';
             });
+            // The person's own line stands in for a removed sentence only if the letter doesn't already say it
+            for (const { i, cited } of standIns) {
+                const line = cited.map(_lineAsSentence).find(l => l && !shown.some(s => s && _saysSame(s, l)));
+                if (line && _letterNeedsLine(body, shown, i)) shown[i] = line;
+            }
 
             let n = 0;
             const paragraphs = body.map(p => p.map(() => shown[n++]).filter((s, i, all) => s && all.indexOf(s) === i).join(' ')).filter(Boolean);
-            return { letter: [...greeting, ...paragraphs, ...signature].join('\n\n'), checked: entries.size === sentences.length };
+            return { letter: [...greeting, ...paragraphs, ...signature].join('\n\n'), checked: entries.size === sentences.length, removed, cut: standIns.length };
+        }
+
+        // What a letter is missing as a letter: too short for its tone, too few paragraphs, or a paragraph of one sentence
+        function _letterGaps(letter, minWords) {
+            const { body } = _letterParts(letter);
+            const words = body.flat().join(' ').split(/\s+/).filter(Boolean).length;
+            return (words < minWords ? 1 : 0) + (body.length < 3 ? 1 : 0) + body.filter(p => p.length < 2).length;
+        }
+
+        function _letterRefillRequest(letter, removed, posting) {
+            return `Job Description:
+${posting}
+
+THE LETTER SO FAR (already checked against the candidate's notes):
+${letter}
+
+TAKEN OUT BECAUSE THE NOTES DON'T SUPPORT IT (never bring any of it back, in these or other words):
+${removed.map(p => `- ${p}`).join('\n') || '- nothing listed'}
+
+YOUR TASK: Taking those parts out left gaps, so the letter may be short, abrupt or no longer relate the person's work to this job. Write the finished letter.
+1. Read the notes again for work the letter doesn't use yet that suits this job better than what is there. Look at every role, including older ones. Work with the same kind of people, field or task as this job comes first.
+2. Fill the gaps with that work, stated as the notes state it. You may drop or shorten what is already there to make room, and reorder it. Don't list everything the person has done.
+3. Open each middle paragraph with a sentence that tells the reader what the paragraph is about. A summary is fine only if the notes show it is true, such as "I have trained staff at three companies" when three roles say so. No claims about what the person believes, understands or always does.
+4. Give every paragraph work that suits this job, and at least two sentences. Connect the sentences so the letter reads as one piece, in the chosen tone.
+5. Meet the length for this letter if the notes have enough to say. Never fill space with general statements.
+Every other instruction you were given still applies. Write only the letter.`;
+        }
+
+        // Writes, checks and, when the check left gaps, rewrites and checks once more. write(message) asks the letter
+        // writer. A rewrite that fails, can't be checked or comes out weaker is dropped for the letter already checked.
+        async function _finishLetter(draft, profile, posting, minWords, write, onStep) {
+            onStep('Checking your letter against your profile...');
+            const first = await _checkLetterAgainstProfile(draft, profile, posting);
+            if (!first.checked || !first.removed.length || (!first.cut && !_letterGaps(first.letter, minWords))) return first;
+            try {
+                onStep('Strengthening your letter with more of your experience...');
+                const refilled = removeCoverLetterDashes(await write(_letterRefillRequest(first.letter, first.removed, posting)));
+                const parts = _letterParts(refilled);
+                if (!parts.greeting.length || !parts.signature.length) throw new Error('the rewrite is not a complete letter');
+                onStep('Checking the finished letter...');
+                const second = await _checkLetterAgainstProfile(refilled, profile, posting);
+                if (second.checked && _letterGaps(second.letter, minWords) <= _letterGaps(first.letter, minWords)) return second;
+            } catch (e) {
+                console.warn('PROD-80: cover letter rewrite failed, using the checked letter', e);
+            }
+            return first;
         }
 
         // Shown above a letter that could not be checked, so the user knows to read it closely.
@@ -12282,9 +12395,11 @@ Before you answer, reread the letter. For each statement about the candidate, fi
 
                 const draft = removeCoverLetterDashes(await callClaudeAPI(systemPrompt, `Job Description:\n${currentJobDescription}`));
 
-                // PROD-80: nothing about the person that isn't in their profile. Part of this run, so no extra usage is counted.
-                document.querySelectorAll('#results-content .loading p, #lk-coverletter-slot .loading p').forEach(p => { p.textContent = 'Checking your letter against your profile...'; });
-                const result = await _checkLetterAgainstProfile(draft, profileForCover, currentJobDescription);
+                // PROD-80: nothing about the person that isn't in their profile, and no gaps where something was taken out.
+                // Part of this run, so no extra usage is counted.
+                const showStep = text => document.querySelectorAll('#results-content .loading p, #lk-coverletter-slot .loading p').forEach(p => { p.textContent = text; });
+                const minWords = toneKey === 'concise' ? 120 : seniorityLevel === 'executive' ? 220 : seniorityLevel === 'senior' ? 200 : 180;
+                const result = await _finishLetter(draft, profileForCover, currentJobDescription, minWords, message => callClaudeAPI(systemPrompt, message), showStep);
                 const coverLetter = result.letter;
                 _coverLetterChecked = result.checked;
 
