@@ -12065,6 +12065,7 @@ Renee Calloway`
                 const best = ids.slice().sort((a, b) => missing(a).length - missing(b).length)[0];
                 return { text, ids, best, borrowed: best ? missing(best) : [] };
             });
+            if (known.every(c => !c.best)) return `no line of the profile says "${clauses.join(' ')}"`;
             const companyOf = id => (evidence.roles[id] || {}).company || '';
             let head = null;
             for (const [i, c] of known.entries()) {
@@ -12110,7 +12111,7 @@ LETTER SENTENCES TO CHECK:
 ${list}
 
 WORK THROUGH EACH SENTENCE IN THIS ORDER:
-1. "parts": the sentence is split into lettered parts. For each part, give the ONE profile line it comes from. Choose the line that describes that work, even if the words of the part suggest another. Give more than one line only for a summary of several jobs. Give an empty string if the part states nothing about the person, or if no line supports it.
+1. "parts": the sentence is split into lettered parts. For each part, give the ONE profile line it comes from. Choose the line that describes that work, even if the words of the part suggest another. For a sentence that sums up several jobs or opens a paragraph, give every line that shows it is true. Give an empty string if the part states nothing about the person, or if no line supports it.
 2. "words": the profile doesn't use the words listed under the sentence. Rule on every one of them:
    - "same": it says what a profile line says, in other words. "created" for "built" is the same
    - "ordinary": it links, thanks, names the role or company, or says the person wants to discuss something. It states no fact about them
@@ -12281,6 +12282,17 @@ Return ONLY valid JSON in that format, with no code fences or notes, one entry p
                 if (line && _letterNeedsLine(body, shown, i)) shown[i] = line;
             }
 
+            // "Earlier at X" must not follow work that came before X
+            const started = id => { const r = (profile.experience || [])[parseInt(String(id).replace('R', ''), 10) - 1]; return r ? Date.parse(`1 ${r.startDate}`) || Date.parse(r.startDate) || NaN : NaN; };
+            let previous = NaN;
+            sentences.forEach((_, i) => {
+                const entry = entries.get(i + 1);
+                const id = shown[i] && entry && Array.isArray(entry.parts) ? entry.parts.map(p => String((Array.isArray(p) && p[1]) || '').split(/[\s,+]+/)[0]).find(x => evidence.roles[x]) : '';
+                const time = id ? started(id) : NaN;
+                if (shown[i] && time > previous) shown[i] = shown[i].replace(/^(?:earlier|before that|previously|prior to that),?\s+(at|i)\b/i, (m, w) => w.charAt(0).toUpperCase() + w.slice(1));
+                if (time) previous = time;
+            });
+
             let n = 0;
             const paragraphs = body.map(p => p.map(() => shown[n++]).filter((s, i, all) => s && all.indexOf(s) === i).join(' ')).filter(Boolean);
             return { letter: [...greeting, ...paragraphs, ...signature].join('\n\n'), checked: entries.size === sentences.length, removed: [...reasons, ...removed], cut: standIns.length };
@@ -12308,7 +12320,7 @@ ${removed.map(p => `- ${p}`).join('\n') || '- nothing listed'}
 YOUR TASK: Taking those parts out left gaps, so the letter may be short, abrupt or no longer relate the person's work to this job. Write the finished letter.
 1. Read the notes again for work the letter doesn't use yet that suits this job better than what is there. Look at every role, including older ones. Work with the same kind of people, field or task as this job comes first.
 2. Fill the gaps with that work, stated as the notes state it. You may drop or shorten what is already there to make room, and reorder it. Don't list everything the person has done.
-3. Open each middle paragraph with a sentence that tells the reader what the paragraph is about. A summary is fine only if the notes show it is true, such as "I have trained staff at three companies" when three roles say so. No claims about what the person believes, understands or always does.
+3. Open each middle paragraph with a sentence that tells the reader what the paragraph is about. Make it a fact the notes show, naming the employers or how many there were, such as "I have trained staff at three companies" when three roles say so. "Training has been a consistent part of my work" and "Coordination runs through all of this" are too vague to keep. No claims about what the person believes, understands or always does.
 4. Give every paragraph work that suits this job, and at least two sentences. Connect the sentences so the letter reads as one piece, in the chosen tone.
 5. Write about ${minWords + 40} words, and never fewer than ${minWords} unless the notes have nothing more that suits this job. The opening paragraph needs at least two sentences too. Never fill space with general statements.
 6. Keep each fact with its own work. Say which employer it was for. Never attach a number, group of people or tool from one line of the notes to work from another ("I led X, coordinating Y" is only true if one line says both). Put them in separate sentences. Use the same level of verb as the notes: "automated the tasks" is not "built the program." Keep work from different employers in separate sentences that name them, and only put work in a paragraph if it fits what that paragraph is about.
