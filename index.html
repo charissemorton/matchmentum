@@ -11765,7 +11765,7 @@ Return ONLY valid JSON:
                 // CHUNK 4: Projects
                 updateResumeProgress('Adding projects and technical work...', 70);
                 const projectsSection = profileForResume.projects ? 
-                    await generateProjectsSection(profileForResume.projects, jobInfo) : '';
+                    _checkProjectsAgainstProfile(await generateProjectsSection(profileForResume.projects, jobInfo), profileForResume.projects) : '';
                 
                 // CHUNK 5: Education & Certifications
                 updateResumeProgress('Adding education and certifications...', 85);
@@ -11954,6 +11954,208 @@ Renee Calloway`
                 .replace(/([^\d\s])[ \t]+–[ \t]+(?=\D)/g, '$1, ');
         }
 
+        // ---- PROD-80: compare finished cover letters and projects with the profile ----
+        // Splits a paragraph into sentences without breaking at "Sr. Manager" or "U.S. team".
+        function _letterSentences(paragraph) {
+            const out = [];
+            for (const part of String(paragraph || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?]["'\u201d\u2019)]*)\s+(?=["'\u201c(]?[A-Z0-9])/)) {
+                const last = out[out.length - 1];
+                if (last && /(?:\b(?:Sr|Jr|Mr|Ms|Mrs|Dr|St|vs|Inc|Co|Corp|Ltd|No)|\b[A-Z]|\b(?:e\.g|i\.e|a\.m|p\.m))\.$/.test(last)) out[out.length - 1] = `${last} ${part}`;
+                else if (part) out.push(part);
+            }
+            return out;
+        }
+
+        // Splits a letter into greeting, body paragraphs (each a list of sentences) and signature.
+        function _letterParts(letter) {
+            const blocks = String(letter || '').split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+            const name = String((profileData && profileData.name) || '').trim().toLowerCase();
+            const isEnd = b => /^(sincerely|best|regards|kind regards|warm regards|warmly|respectfully|yours|thanks|thank you)\b[^.!?\n]{0,20},?\s*(\n|$)/i.test(b)
+                || (!!name && b.toLowerCase().startsWith(name) && b.length < 250) || /^\S+@\S+/.test(b);
+            const start = blocks.length && /^(dear|hello|hi|to)\b/i.test(blocks[0]) && blocks[0].length < 120 ? 1 : 0;
+            let end = blocks.findIndex((b, i) => i >= start && isEnd(b));
+            if (end === -1) end = blocks.length;
+            return { greeting: blocks.slice(0, start), body: blocks.slice(start, end).map(_letterSentences), signature: blocks.slice(end) };
+        }
+
+        // Everything the person told us, as numbered lines the check can point to.
+        function _letterEvidence(profile) {
+            const lines = {};
+            const parts = [];
+            const add = (heading, prefix, list) => {
+                if (!list.length) return;
+                parts.push(heading + '\n' + list.map((l, i) => { lines[prefix + (i + 1)] = l; return `  ${prefix}${i + 1} ${l}`; }).join('\n'));
+            };
+            (Array.isArray(profile.experience) ? profile.experience : []).forEach((r, i) => {
+                const dates = [r.startDate, r.endDate].filter(Boolean).join(' to ');
+                add(`ROLE ${i + 1}: ${[r.title, r.company, dates].filter(Boolean).join(', ')}`, `${i + 1}.`, _profileLines(r.description));
+                if (!lines[`${i + 1}.1`]) parts.push(`ROLE ${i + 1}: ${[r.title, r.company, dates].filter(Boolean).join(', ')}`);
+            });
+            const text = v => typeof v === 'string' ? v : v ? JSON.stringify(v) : '';
+            add('PROJECTS', 'P', _profileLines(text(profile.projects)));
+            add('EDUCATION', 'D', _profileLines(text(profile.education)));
+            add('CERTIFICATIONS', 'C', _profileLines(text(profile.certifications)));
+            add('SKILLS (these show the person has the skill, not how or where they used it)', 'S', _profileLines(text(profile.skills)));
+            add('ANSWERS THE PERSON GAVE (a line that starts with "Gap:" is a question we asked, not a fact)', 'A', text(profile.backgroundContext).split('\n').map(l => l.trim()).filter(Boolean));
+            return { lines, text: parts.join('\n\n') };
+        }
+
+        function _letterCheckPrompt(sentences, evidence, known) {
+            const list = sentences.map((s, i) => {
+                const words = _wordsNotIn(s, known).map(w => w.replace(/[.!?]+$/, '')).filter(w => !_LETTER_LINKS.has(_factKey(w)));
+                return `${i + 1}. ${s}` + (words.length ? `\n   Words the profile and posting don't use: ${words.join(', ')}` : '');
+            }).join('\n');
+            return `You are fact-checking a cover letter against the person's own profile. They will be asked about it in an interview and are responsible for every word, so anything about them that the profile doesn't say must come out. The job posting is in the next message.
+
+PROFILE (numbered lines):
+${evidence.text}
+
+LETTER, ONE SENTENCE PER NUMBER:
+${list}
+
+FOR EACH SENTENCE, find the profile lines it is based on, then go through it phrase by phrase. Under some sentences is a list of words that appear in neither the profile nor the posting. For each one, decide: it is the same meaning in other words, or ordinary letter wording that states no fact, or it is an unsupported fact.
+
+NOT SUPPORTED unless a profile line states it:
+- A step, method or detail of how the work was done ("mapped each team's process", "met with every stakeholder", "from scratch")
+- How a situation began, or what was missing before ("no one owned it", "teams had no process to follow")
+- A result, purpose or benefit, including tracking or measuring something
+- What the person knows, understands, believes, prefers or always does ("I understand how clinics run", "I know how teams think about change", "I build training around the people who use it")
+- Experience with the reader's customers, users or industry that the profile doesn't show. Working in a related field is not the same thing
+- A bigger part in the work than the line gives (the line says "worked on", "supported" or "represented", the letter says "owned" or "led")
+- Two separate facts joined into one: a result credited to different work, a number from one line attached to another, or people, teams or places from one job placed in another
+- A count of years that the dates don't support
+- A fact about the job or company that the posting doesn't state
+
+SUPPORTED, so never list these:
+- Leaving a detail out
+- The same meaning in other words, a different tense, or a different verb for the same level of responsibility (led, managed, ran)
+- Naming the role or company, applying for the job, saying the work relates to the job, or wanting to discuss it
+- Thanking the reader, and ordinary linking words
+
+For a sentence with an unsupported phrase, write "fixed": the same sentence with only that phrase removed or returned to what the profile line says. Keep every supported fact and number. Add nothing new. Keep the first person, the tone, and any contractions, and make sure it reads naturally after the sentence before it. If nothing supported is left, make "fixed" an empty string and the sentence will be removed. If a sentence is fine on its own but refers back to something you removed, give it an empty "unsupported" list and a "fixed" that reads correctly. For any other sentence, "unsupported" is an empty list and "fixed" is an empty string. No em dashes.
+
+In "unsupported", copy each phrase exactly as it appears in the sentence, with no comments. Use no double quotes inside any value.
+
+Return ONLY valid JSON, with no code fences or notes, one entry per sentence, in order:
+[{"id": 1, "lines": ["1.2"], "unsupported": [], "fixed": ""}]`;
+        }
+
+        // The person's own line as a sentence they could say: "Built a tracker" becomes "I built a tracker."
+        function _lineAsSentence(line) {
+            const own = _lineAsBullet(line);
+            const first = _openingWord(own);
+            const start = _isPastVerb(first) ? 'I ' : /[a-z]{3}ing$/.test(first) ? 'I am ' : '';
+            if (!start || own.split(' ').length > 40) return '';
+            return `${start}${own.charAt(0).toLowerCase()}${own.slice(1)}.`;
+        }
+
+        // Linking words a corrected sentence may add. Any other new word must come from the profile lines it cites.
+        const _LETTER_LINKS = new Set('i my me we our us also then there this these those have has had was were is are am been be it both each while where when who which and with work experience role include including'.split(' ').map(_factKey));
+        function _letterFixHolds(fixed, sentence, cited, phrases) {
+            const from = `${sentence} ${cited.join(' ')}`;
+            const have = new Set(_figures(from));
+            const low = fixed.toLowerCase();
+            const backed = cited.join(' ').toLowerCase();
+            return _figures(fixed).every(f => have.has(f))
+                && !phrases.some(p => low.includes(p) && !backed.includes(p))
+                && !_wordsNotIn(fixed, from).some(w => !_LETTER_LINKS.has(_factKey(w.replace(/['\u2019].*$/, ''))));
+        }
+
+        // Checks a finished letter against the profile and returns the letter to show. One AI request, and one retry
+        // if the reply fails, stalls or skips a sentence. Unsupported parts are corrected or removed. checked is false
+        // when some sentences could not be checked, so the page can tell the user.
+        async function _checkLetterAgainstProfile(letter, profile, posting) {
+            const { greeting, body, signature } = _letterParts(letter);
+            const sentences = body.flat();
+            if (!sentences.length) return { letter, checked: false };
+            const evidence = _letterEvidence(profile);
+            const known = `${evidence.text}\n${posting}`;
+            const figures = new Set(_figures(known));
+            const prompt = _letterCheckPrompt(sentences, evidence, known);
+
+            const entries = new Map();
+            for (let attempt = 1; attempt <= 2 && entries.size < sentences.length; attempt++) {
+                let timer;
+                try {
+                    const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took over 45 seconds')), 45000); });
+                    const reply = await Promise.race([callClaudeAPI(prompt, `Job Description:\n${posting}`), late]);
+                    for (const e of _parseJsonEntries(reply)) {
+                        const id = parseInt(e.id, 10);
+                        if (id >= 1 && id <= sentences.length && Array.isArray(e.unsupported) && !entries.has(id)) entries.set(id, e);
+                    }
+                } catch (e) {
+                    console.warn(`PROD-80: cover letter check failed (attempt ${attempt} of 2)`, e);
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+
+            const used = new Set();
+            const shown = sentences.map((sentence, i) => {
+                const entry = entries.get(i + 1);
+                // A figure found in neither the profile nor the posting never stays, whatever the reply says
+                const badFigure = _figures(sentence).some(f => !figures.has(f));
+                if (!entry && !badFigure) return sentence;
+                const cited = (entry && Array.isArray(entry.lines) ? entry.lines : []).map(id => evidence.lines[String(id).trim()]).filter(Boolean);
+                const phrases = (entry ? entry.unsupported : []).map(p => String(p).toLowerCase().trim()).filter(Boolean);
+                const fixed = removeCoverLetterDashes(String((entry && entry.fixed) || '').trim());
+                if (!phrases.length && !badFigure && !fixed) return sentence;
+                if (fixed && _letterFixHolds(fixed, sentence, cited, phrases) && _figures(fixed).every(f => figures.has(f))) return fixed;
+                if (!phrases.length && !badFigure) return sentence;
+                if (!fixed && !badFigure) return '';
+                // The correction added something of its own, so the person's own line stands in
+                const line = cited.find(l => !used.has(l) && _lineAsSentence(l));
+                if (!line) return '';
+                used.add(line);
+                return _lineAsSentence(line);
+            });
+
+            let n = 0;
+            const paragraphs = body.map(p => p.map(() => shown[n++]).filter((s, i, all) => s && all.indexOf(s) === i).join(' ')).filter(Boolean);
+            return { letter: [...greeting, ...paragraphs, ...signature].join('\n\n'), checked: entries.size === sentences.length };
+        }
+
+        // Shown above a letter that could not be checked, so the user knows to read it closely.
+        function _letterNotice() {
+            return _coverLetterChecked ? '' : `<div class="alert alert-warning" style="margin-bottom: 16px;">We couldn't finish checking this letter against your profile. Read it closely before you send it, or generate it again.</div>`;
+        }
+
+        // Projects: every statement must match the person's own. One that adds something, or leaves part of the work out,
+        // gives way to their wording. Uses no AI request.
+        function _checkProjectsAgainstProfile(section, projects) {
+            const written = _profileLines(typeof projects === 'string' ? projects : projects ? JSON.stringify(projects) : '');
+            if (!String(section || '').trim() || !written.length) return '';
+            const all = written.join(' ');
+            // "Food Drive | Lakeside | 2024" is a heading, not something the person did
+            const parts = written.flatMap(l => l.includes(' | ') ? l.split(' | ').map(p => p.trim()).filter(p => p.split(' ').length > 5) : [l]);
+            const source = parts.length ? parts : written;
+            const used = new Set();
+            const check = (text, name) => _profileLines(text).map((s, i, list) => {
+                const line = _closestLine(s, source);
+                if (!line) return '';
+                let own = _lineAsBullet(line);
+                if (name && own.toLowerCase().startsWith(name.toLowerCase())) own = _lineAsBullet(own.slice(name.length).replace(/^[\s,:|\u2013-]+/, ''));
+                const same = list.filter(x => _closestLine(x, source) === line);
+                const gaps = _bulletGaps(s, [line], '');
+                const lost = _figures(own).some(f => !_figures(same.join(' ')).includes(f)) || _leavesOutPart(own, same);
+                if (!gaps.added.length && !gaps.broken && !lost) return s.replace(/[.;]\s*$/, '');
+                if (used.has(line)) return '';
+                used.add(line);
+                return own;
+            }).filter((s, i, list) => s && list.indexOf(s) === i).map(s => /[.!?]$/.test(s) ? s : `${s}.`).join(' ');
+
+            const out = [];
+            for (const row of String(section).split('\n')) {
+                if (!row.trim() || /^\s*#/.test(row)) { out.push(row); continue; }
+                const m = row.match(/^(\s*(?:[-•*]\s+)?)(?:\*\*(.+?)\*\*)?\s*(?:[-:\u2013\u2014|]\s+)?(.*)$/);
+                const name = (m[2] || '').trim();
+                const okName = name && !_wordsNotIn(name, all).length ? `**${name}**` : '';
+                const text = m[3].trim() ? check(m[3], name) : '';
+                if (okName || text) out.push(m[1] + [okName, text].filter(Boolean).join(' - '));
+            }
+            return out.some(r => r.trim() && !/^\s*#/.test(r)) ? out.join('\n') : '';
+        }
+
         // Shared cover-letter generation — used by both the standard paste-a-JD
         // flow (generateCoverLetter) and the board flow's inline-stacking
         // completion screen (lkGenerateCoverLetterInline). Extracted so both
@@ -12078,7 +12280,13 @@ LENGTH: ${toneKey === 'concise' ? `120 to 170 words, three short paragraphs.` : 
 
 Before you answer, reread the letter. For each statement about the candidate, find the line in the notes that supports it, and cut the statement if there is none. Rewrite any sentence that shows one of the habits above or doesn't fit the chosen tone. Then write only the letter, with no subject line and nothing after the closing signature.`;
 
-                const coverLetter = removeCoverLetterDashes(await callClaudeAPI(systemPrompt, `Job Description:\n${currentJobDescription}`));
+                const draft = removeCoverLetterDashes(await callClaudeAPI(systemPrompt, `Job Description:\n${currentJobDescription}`));
+
+                // PROD-80: nothing about the person that isn't in their profile. Part of this run, so no extra usage is counted.
+                document.querySelectorAll('#results-content .loading p, #lk-coverletter-slot .loading p').forEach(p => { p.textContent = 'Checking your letter against your profile...'; });
+                const result = await _checkLetterAgainstProfile(draft, profileForCover, currentJobDescription);
+                const coverLetter = result.letter;
+                _coverLetterChecked = result.checked;
 
                 // Store for DOCX download
                 currentCoverLetterText = coverLetter;
@@ -12097,6 +12305,8 @@ Before you answer, reread the letter. For each statement about the candidate, fi
 
         // Blocks a second cover letter generation while one is already running (shared by both cover letter paths)
         let _coverInFlight = false;
+        // PROD-80: false when the latest letter could not be fully checked against the profile
+        let _coverLetterChecked = true;
 
         async function generateCoverLetter(tone = null) {
             // Check acknowledgment first
@@ -12143,6 +12353,7 @@ Before you answer, reread the letter. For each statement about the candidate, fi
                 const coverLetter = await buildCoverLetterText(tone);
                 resultsContent.innerHTML = `
                     <h3>Your Cover Letter</h3>
+                    ${_letterNotice()}
                     <div class="document-output">${renderMarkdown(coverLetter)}</div>
                     <div class="button-group" style="margin-top: 24px;">
                         <button class="btn-secondary" onclick="copyCurrentCoverLetter()">Copy Text</button>
@@ -12222,6 +12433,7 @@ Before you answer, reread the letter. For each statement about the candidate, fi
                         <div class="button-group" style="margin-top: 16px; border-top: 2px solid #e5e7eb; padding-top: 24px;">
                             <h3>Your Cover Letter</h3>
                         </div>
+                        ${_letterNotice()}
                         <div class="document-output" id="lk-coverletter-doc">${renderMarkdown(coverLetter)}</div>
                         <div class="button-group" style="margin-top: 24px;">
                             <button class="btn-secondary" onclick="copyCurrentCoverLetter()">Copy Text</button>
