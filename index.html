@@ -12144,7 +12144,7 @@ ${sentences.map(s => `${s.id}. ${s.text}`).join('\n')}
 
 FOR EVERY SENTENCE, give:
 - "lines": the numbers of the lines it is based on. Use an empty list if it says nothing about the person's work.
-- "added": everything it says about the person or their work that those lines don't say. Look for how things were before, why or how something was done, what the work meant, was about or took, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, and work credited to the wrong job. Use "none" if there is nothing.
+- "added": a list of the exact words, copied from the sentence, that say something about the person or their work those lines don't. Look for how things were before, why or how something was done, what the work meant, was about or took, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, work credited to the wrong job, and separate pieces of work described as one. Judge what follows ", which" or ", so" as its own claim. Use an empty list if there is nothing.
 - "fixed": if something was added, the sentence with the smallest change that makes it true. Take out every addition, keep the rest as written, and don't switch to the lines' wording. If the sentence only explains or comments on the one before it, use an empty string. Use one too if nothing true is left, or if nothing was added.
 
 These are not additions: different words for the same thing, a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. Asking to talk about work the letter describes is not an addition, unless the closing makes that work bigger or says it fits the role. If a sentence no longer makes sense after the one before it changes, fix it too.
@@ -12153,20 +12153,20 @@ EXAMPLE, from a different person whose line 2.1 is "Raised on-time routes from 7
   1. On-time routes had dropped to 70% when I took over, so I rebuilt the schedule for our 14 drivers.
   2. That brought us to 95%.
   3. Scheduling is where I do my best work.
-ANSWER: [{"id": 1, "lines": ["2.1"], "added": "that routes had dropped, and that the person took over", "fixed": "On-time routes were at 70%, so I rebuilt the schedule for our 14 drivers."}, {"id": 2, "lines": ["2.1"], "added": "none", "fixed": ""}, {"id": 3, "lines": [], "added": "a belief about their best work", "fixed": ""}]
+ANSWER: [{"id": 1, "lines": ["2.1"], "added": ["had dropped", "when I took over"], "fixed": "On-time routes were at 70%, so I rebuilt the schedule for our 14 drivers."}, {"id": 2, "lines": ["2.1"], "added": [], "fixed": ""}, {"id": 3, "lines": [], "added": ["Scheduling is where I do my best work"], "fixed": ""}]
 
 Return ONLY valid JSON in that format, one entry for every sentence, with no code fences or notes. Use no double quotes inside any value.`;
         }
 
         // True when a correction only trims or swaps a few words, adds no number, doesn't paste in a profile line, and
-        // doesn't keep what the check said was added
+        // drops every phrase the check said was added
         function _letterFixHolds(fixed, sentence, own, added) {
             const words = t => t.toLowerCase().match(/[a-z0-9$%'\u2019+-]+/g) || [];
             const runs = t => { const w = words(t); return w.slice(3).map((_, i) => w.slice(i, i + 4).join(' ')); };
-            const before = new Set(runs(sentence)), lines = new Set(runs(own)), flagged = new Set(runs(added));
+            const before = new Set(runs(sentence)), lines = new Set(runs(own));
             return words(fixed).length <= words(sentence).length + 3
                 && _letterFigures(fixed).every(f => _letterFigures(sentence).includes(f) || _letterFigures(own).includes(f))
-                && !runs(fixed).some(r => flagged.has(r) && !lines.has(r))
+                && !added.some(p => ` ${words(fixed).join(' ')} `.includes(` ${words(p).join(' ')} `))
                 && runs(fixed).filter(r => lines.has(r) && !before.has(r)).length < 3;
         }
 
@@ -12188,7 +12188,7 @@ Return ONLY valid JSON in that format, one entry for every sentence, with no cod
                     const reply = String(await Promise.race([callClaudeAPI(_letterCheckPrompt(open, own), 'Check this letter.'), late]));
                     for (const e of _parseJsonEntries(reply)) {
                         const id = parseInt(e.id, 10);
-                        if (typeof e.added === 'string' && open.some(x => x.id === id)) found.set(id, e);
+                        if (Array.isArray(e.added) && open.some(x => x.id === id)) found.set(id, e);
                     }
                     if (open.some(x => !found.has(x.id))) throw new Error('some sentences were left out');
                 } catch (e) {
@@ -12202,13 +12202,14 @@ Return ONLY valid JSON in that format, one entry for every sentence, with no cod
                 let gone = false;
                 return paragraph.map(sentence => {
                     const answer = found.get(++i);
-                    const entry = answer && !/^\s*(?:none|nothing|n\/a)?[.\s]*$/i.test(answer.added) ? answer : null;
+                    const added = (answer ? answer.added : []).map(p => String(p).trim()).filter(p => /\w/.test(p) && !/^none$/i.test(p));
+                    const entry = added.length ? answer : null;
                     const stray = _letterFigures(sentence).find(f => !known.has(f));
                     let text = sentence;
                     if (entry) {
                         const fixed = removeCoverLetterDashes(String(entry.fixed || '').trim());
-                        text = fixed && _letterFixHolds(fixed, sentence, own, String(entry.added)) ? fixed : '';
-                        problems.push(`"${sentence}": not in the profile: ${entry.added}`);
+                        text = fixed && _letterFixHolds(fixed, sentence, own, added) ? fixed : '';
+                        problems.push(`"${sentence}": not in the profile: ${added.join('; ')}`);
                     }
                     // A number that is in neither the profile nor the posting can't stay, whatever the check said
                     if (stray && _letterFigures(text).includes(stray)) {
