@@ -12012,11 +12012,10 @@ Renee Calloway`
 THE PERSON'S PROFILE (each numbered line is something they told us, listed under the job it belongs to):
 ${evidence.text}
 
-CHOOSE the four or five lines that suit this job best, strongest first. Read every line, including older jobs and answers. The best ones are closest to this job: the same kind of people, field or task first, then results with numbers. If fewer suit this job, choose fewer.
+CHOOSE every line that helps show this person can do this job, up to eight, strongest first. Read every line, including older jobs and answers. The best ones are closest to this job: the same kind of people, field or task first, then results with numbers. Look for each main duty in the posting, such as leading people or training staff. Leave out lines that have nothing to do with this job, even if only two or three are left.
 
-SAY EACH LINE IN PLAIN WORDS, as one to three short facts.
+SAY EACH LINE IN PLAIN WORDS, as one to four short facts. Keep its details: what the person made or changed, who it was for, how many, and what came of it. The writer has nothing else to work from.
 - Use the words the person would use out loud to someone outside their company. Drop resume phrasing, internal names, jargon and lists of tools, unless this job needs one.
-- Leave out details this job doesn't need.
 - Change the wording, never the meaning. Keep numbers exact, say what they measure, and don't call one an estimate unless the line does. If a detail is true of only one thing in the line, don't attach it to another. The person's part stays the size the line gives it: "gave recommendations" is not "led," and "automated the tasks" is not "built the program." People stay who they were: members are not customers.
 - A fact is only what its own line says. Don't explain how things were before, why the work was needed, how it was done or what happened afterward unless the line says so.
 
@@ -12064,8 +12063,16 @@ Return ONLY valid JSON in that format, one entry per line you chose, with no cod
             return { text: evidence.text, own: evidence.text };
         }
 
+        // The facts decide how long a letter can be. A fixed range made the writer fill the space with things nobody told us.
+        function _letterLength(facts, toneKey, seniority) {
+            const most = toneKey === 'concise' ? 170 : seniority === 'mid' ? 240 : 280;
+            const words = facts.split('\n').filter(l => l.startsWith('  ')).join(' ').split(/\s+/).filter(Boolean).length;
+            const limit = Math.min(most, Math.round((words * 1.15 + 45) / 10) * 10);
+            return `up to ${limit} words, in ${toneKey === 'concise' ? 'no more than three short' : 'no more than four'} paragraphs. The facts decide the length, so stop when they are told. Shorter is fine.`;
+        }
+
         // Step 2 of a cover letter: everything the writer is told. It sees the chosen facts, never the profile lines.
-        function _coverLetterInstructions(profile, facts, job, toneKey, length) {
+        function _coverLetterInstructions(profile, facts, job, toneKey) {
             const contact = ['name', 'email', 'phone', 'location', 'linkedin', 'website', 'portfolio'].map(k => profile[k]).filter(v => typeof v === 'string' && v.trim()).join(' | ');
             return `You are an experienced career writer. Write a professional cover letter for this person and this one job, in the tone they chose.
 
@@ -12079,8 +12086,8 @@ CONTACT DETAILS FOR THE SIGNATURE: ${contact}
 THE JOB: ${job.title}${job.company ? ` at ${job.company}` : ''} (${job.seniority} level). The posting is in the next message. It tells you about the job, never about the person.
 
 USING THE FACTS
-1. Every sentence about the person says something from the list. Don't follow a fact with what it meant, what it was about or what it took, because that is where letters start making things up. If the list doesn't say it, neither can the letter.
-2. Tell each piece of work as a short story in the person's own voice, and combine or split the facts so they read naturally. You don't have to use every fact.
+1. Every sentence about the person says something from the list. When a piece of work has no more facts, go on to the next one. Don't add what it meant, what it was about or what it took, because that is where letters start making things up.
+2. Tell it in the person's own voice: what they did, then what came of it if the list says. Combine or split the facts so they read naturally. You don't have to use every fact.
 3. The person's part stays the size the list gives it: "gave recommendations" is not "led."
 4. Name the employer whenever the work moves to a different one. Say "earlier" only if the dates do.
 5. If the posting asks for something the list doesn't show, leave it out and don't mention it.
@@ -12089,10 +12096,10 @@ BUILDING THE LETTER
 - Greeting: "Dear ${job.company ? `${job.company} Team` : 'Hiring Manager'},".${job.company ? '' : ' No company name is available, so don\'t invent one or write "your company."'}
 - Opening: the work closest to this job, with its result if there is one, and where it was.
 - Middle paragraphs: one piece of work each, or two that belong together.
-- Flow: connect sentences so the letter reads as one piece, not a list. Vary how they begin and how long they are, as far as the tone allows.
+- Flow: connect the work by time, place or the people involved, so the letter reads as one piece and not a list. Vary how they begin and how long they are, as far as the tone allows.
 - Closing: one or two sentences. Ask to discuss the work, naming it the way the list does, and thank the reader. Never say that it fits, relates directly to the role or is what the job requires.
 - Signature: a closing word, then the name, then the other contact details on one line.
-- Length: ${length} This is a guide. A shorter letter is better than a padded one.
+- Length: ${_letterLength(facts, toneKey, job.seniority)}
 
 TONE (it decides the voice, word choice and sentence style of the whole letter): ${COVER_LETTER_TONES[toneKey]}
 
@@ -12147,7 +12154,7 @@ FOR EVERY SENTENCE, give:
 - "added": a list of the exact words, copied from the sentence, that say something about the person or their work those lines don't. Look for how things were before, why or how something was done, what the work meant, was about or took, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, work credited to the wrong job, and separate pieces of work described as one. Judge what follows ", which" or ", so" as its own claim. Use an empty list if there is nothing.
 - "fixed": if something was added, the sentence with the smallest change that makes it true. Take out every addition, keep the rest as written, and don't switch to the lines' wording. If the sentence only explains or comments on the one before it, use an empty string. Use one too if nothing true is left, or if nothing was added.
 
-These are not additions: different words for the same thing, a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. Asking to talk about work the letter describes is not an addition, unless the closing makes that work bigger or says it fits the role. If a sentence no longer makes sense after the one before it changes, fix it too.
+These are not additions: different words for the same thing ("my drivers" for "drivers", "all of our sites" for "every site"), a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. Asking to talk about work the letter describes is not an addition, unless the closing makes that work bigger or says it fits the role. If a sentence no longer makes sense after the one before it changes, fix it too.
 
 EXAMPLE, from a different person whose line 2.1 is "Raised on-time routes from 70% to 95% by rebuilding the schedule for 14 drivers":
   1. On-time routes had dropped to 70% when I took over, so I rebuilt the schedule for our 14 drivers.
@@ -12296,8 +12303,6 @@ Return ONLY valid JSON in that format, one entry for every sentence, with no cod
                 // PROD-81: any other value falls back to concise, as before
                 const toneKey = Object.hasOwn(COVER_LETTER_TONES, tone) ? tone : 'concise';
 
-                const length = toneKey === 'concise' ? 'about 120 to 170 words, in three short paragraphs.'
-                    : { executive: 'about 220 to 280 words, in three or four paragraphs. Use one or two examples that affected the whole organization.', senior: 'about 200 to 280 words, in three or four paragraphs.', mid: 'about 180 to 240 words, in three or four paragraphs.' }[seniorityLevel];
                 // PROD-81: only the title and company come from the job analysis. Its opinions are AI-written, and letters repeated them as facts.
                 const job = { title: currentAnalysis.jobTitle, company: currentAnalysis.company !== 'Unknown Company' ? currentAnalysis.company : '', seniority: seniorityLevel };
                 const posting = currentJobDescription;
@@ -12308,7 +12313,7 @@ Return ONLY valid JSON in that format, one entry for every sentence, with no cod
                 showStep('Choosing the experience that fits this job...');
                 const facts = await _chooseLetterFacts(profileForCover, job, posting);
                 showStep('Writing your cover letter...');
-                const draft = removeCoverLetterDashes(await callClaudeAPI(_coverLetterInstructions(profileForCover, facts.text, job, toneKey, length), `Job Description:\n${posting}`));
+                const draft = removeCoverLetterDashes(await callClaudeAPI(_coverLetterInstructions(profileForCover, facts.text, job, toneKey), `Job Description:\n${posting}`));
                 showStep('Checking your letter against your profile...');
                 const result = await _checkLetterAgainstProfile(draft, facts.own, posting);
                 const coverLetter = result.letter;
