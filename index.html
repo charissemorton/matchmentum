@@ -12017,7 +12017,7 @@ CHOOSE the four or five lines that suit this job best, strongest first. Read eve
 SAY EACH LINE IN PLAIN WORDS, as one to three short facts.
 - Use the words the person would use out loud to someone outside their company. Drop resume phrasing, internal names, jargon and lists of tools, unless this job needs one.
 - Leave out details this job doesn't need.
-- Change the wording, never the meaning. Keep numbers exact, and say what they measure. The person's part stays the size the line gives it: "gave recommendations" is not "led," and "automated the tasks" is not "built the program." People stay who they were: members are not customers.
+- Change the wording, never the meaning. Keep numbers exact, say what they measure, and don't call one an estimate unless the line does. If a detail is true of only one thing in the line, don't attach it to another. The person's part stays the size the line gives it: "gave recommendations" is not "led," and "automated the tasks" is not "built the program." People stay who they were: members are not customers.
 - A fact is only what its own line says. Don't explain how things were before, why the work was needed, how it was done or what happened afterward unless the line says so.
 
 EXAMPLES, from a different person:
@@ -12079,7 +12079,7 @@ CONTACT DETAILS FOR THE SIGNATURE: ${contact}
 THE JOB: ${job.title}${job.company ? ` at ${job.company}` : ''} (${job.seniority} level). The posting is in the next message. It tells you about the job, never about the person.
 
 USING THE FACTS
-1. Every sentence about the person says something from the list, or introduces it. Add nothing else: no cause, reason, result, feeling, belief, habit or detail. If the list doesn't say it, neither can the letter.
+1. Every sentence about the person says something from the list. Don't follow a fact with what it meant, what it was about or what it took, because that is where letters start making things up. If the list doesn't say it, neither can the letter.
 2. Tell each piece of work as a short story in the person's own voice, and combine or split the facts so they read naturally. You don't have to use every fact.
 3. The person's part stays the size the list gives it: "gave recommendations" is not "led."
 4. Name the employer whenever the work moves to a different one. Say "earlier" only if the dates do.
@@ -12144,10 +12144,10 @@ ${sentences.map(s => `${s.id}. ${s.text}`).join('\n')}
 
 FOR EVERY SENTENCE, give:
 - "lines": the numbers of the lines it is based on. Use an empty list if it says nothing about the person's work.
-- "added": everything it says about the person or their work that those lines don't say. Look for how things were before, why or how something was done, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, and work credited to the wrong job. Use "none" if there is nothing.
-- "fixed": if something was added, the sentence with the smallest change that makes it true. Change only the words that are wrong, keep the rest as written, and don't switch to the lines' wording. Use an empty string if nothing true is left, or if nothing was added.
+- "added": everything it says about the person or their work that those lines don't say. Look for how things were before, why or how something was done, what the work meant, was about or took, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, and work credited to the wrong job. Use "none" if there is nothing.
+- "fixed": if something was added, the sentence with the smallest change that makes it true. Take out every addition, keep the rest as written, and don't switch to the lines' wording. If the sentence only explains or comments on the one before it, use an empty string. Use one too if nothing true is left, or if nothing was added.
 
-These are not additions: different words for the same thing, a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. The closing may name only work the letter still describes, no bigger than the lines say. If it says the work fits or is what the role requires, that part is an addition. If a sentence no longer makes sense after the one before it changes, fix it too.
+These are not additions: different words for the same thing, a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. Asking to talk about work the letter describes is not an addition, unless the closing makes that work bigger or says it fits the role. If a sentence no longer makes sense after the one before it changes, fix it too.
 
 EXAMPLE, from a different person whose line 2.1 is "Raised on-time routes from 70% to 95% by rebuilding the schedule for 14 drivers":
   1. On-time routes had dropped to 70% when I took over, so I rebuilt the schedule for our 14 drivers.
@@ -12158,13 +12158,15 @@ ANSWER: [{"id": 1, "lines": ["2.1"], "added": "that routes had dropped, and that
 Return ONLY valid JSON in that format, one entry for every sentence, with no code fences or notes. Use no double quotes inside any value.`;
         }
 
-        // True when a correction only trims or swaps a few words, adds no number, and doesn't paste in a profile line
-        function _letterFixHolds(fixed, sentence, own) {
+        // True when a correction only trims or swaps a few words, adds no number, doesn't paste in a profile line, and
+        // doesn't keep what the check said was added
+        function _letterFixHolds(fixed, sentence, own, added) {
             const words = t => t.toLowerCase().match(/[a-z0-9$%'\u2019+-]+/g) || [];
             const runs = t => { const w = words(t); return w.slice(3).map((_, i) => w.slice(i, i + 4).join(' ')); };
-            const before = new Set(runs(sentence)), lines = new Set(runs(own));
+            const before = new Set(runs(sentence)), lines = new Set(runs(own)), flagged = new Set(runs(added));
             return words(fixed).length <= words(sentence).length + 3
                 && _letterFigures(fixed).every(f => _letterFigures(sentence).includes(f) || _letterFigures(own).includes(f))
+                && !runs(fixed).some(r => flagged.has(r) && !lines.has(r))
                 && runs(fixed).filter(r => lines.has(r) && !before.has(r)).length < 3;
         }
 
@@ -12205,7 +12207,7 @@ Return ONLY valid JSON in that format, one entry for every sentence, with no cod
                     let text = sentence;
                     if (entry) {
                         const fixed = removeCoverLetterDashes(String(entry.fixed || '').trim());
-                        text = fixed && _letterFixHolds(fixed, sentence, own) ? fixed : '';
+                        text = fixed && _letterFixHolds(fixed, sentence, own, String(entry.added)) ? fixed : '';
                         problems.push(`"${sentence}": not in the profile: ${entry.added}`);
                     }
                     // A number that is in neither the profile nor the posting can't stay, whatever the check said
