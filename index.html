@@ -12012,20 +12012,21 @@ Renee Calloway`
 THE PERSON'S PROFILE (each numbered line is something they told us, listed under the job it belongs to):
 ${evidence.text}
 
-CHOOSE three or four pieces of work, strongest first. Read every line, including older jobs and answers. The best ones are closest to this job: the same kind of people, field or task first, then results with numbers. A piece can use more than one line if the lines belong to the same job and the same work. If fewer than three suit this job, choose fewer.
+CHOOSE the four or five lines that suit this job best, strongest first. Read every line, including older jobs and answers. The best ones are closest to this job: the same kind of people, field or task first, then results with numbers. If fewer suit this job, choose fewer.
 
-SAY EACH ONE IN PLAIN WORDS, as two to four short facts starting with "I", "We" or what was going on at the time.
+SAY EACH LINE IN PLAIN WORDS, as one to three short facts.
 - Use the words the person would use out loud to someone outside their company. Drop resume phrasing, internal names, jargon and lists of tools, unless this job needs one.
 - Leave out details this job doesn't need.
-- If the line says what was wrong, what the person did and what changed, give each its own fact.
-- Change the wording, never the meaning. Keep numbers exact. The person's part stays the size the line gives it: "gave recommendations" is not "led," and "automated the tasks" is not "built the program." People stay who they were: members are not customers.
-- Add nothing the line doesn't say: no cause, reason, result, or how it was received.
+- Change the wording, never the meaning. Keep numbers exact, and say what they measure. The person's part stays the size the line gives it: "gave recommendations" is not "led," and "automated the tasks" is not "built the program." People stay who they were: members are not customers.
+- A fact is only what its own line says. Don't explain how things were before, why the work was needed, how it was done or what happened afterward unless the line says so.
 
-EXAMPLE, from a different person:
+EXAMPLES, from a different person:
   3.2 Redesigned intake process using Google Forms, Sheets and Zapier for previously untracked referrals, reducing average processing time from 5 days to 1 across 2 clinics
-ANSWER: [{"lines": ["3.2"], "facts": ["Nobody was tracking referrals at our 2 clinics, and one took 5 days to process on average.", "I redesigned the intake process.", "Referrals now take 1 day on average."]}]
+  3.4 Raised chart accuracy from 80% to 99% by building an audit checklist for front desk staff
+RIGHT: [{"line": "3.2", "facts": ["Nobody was tracking referrals at our 2 clinics, and one took 5 days to process on average.", "I redesigned the intake process, and referrals now take 1 day on average."]}, {"line": "3.4", "facts": ["I built an audit checklist for the front desk staff.", "Chart accuracy went from 80% to 99%."]}]
+WRONG for 3.4: "I inherited a front desk with poor accuracy." "Accuracy had fallen to 80%." "Staff now catch every error on their own." The line says none of this.
 
-Return ONLY valid JSON in that format, one entry per piece of work, with no code fences or notes. Use no double quotes inside a fact.`;
+Return ONLY valid JSON in that format, one entry per line you chose, with no code fences or notes. Use no double quotes inside a fact.`;
         }
 
         // Numbers in a text, so that "$150–250K" and "$150,000 to $250,000" are the same two numbers
@@ -12037,25 +12038,24 @@ Return ONLY valid JSON in that format, one entry per piece of work, with no code
             ).map(f => f.replace(/,/g, ''));
         }
 
-        // The chosen facts, each under the job it came from. Code adds the job, so it can't be mixed up.
-        // Returns { text, own }: text is for the writer, own is the person's lines for the check.
+        // The chosen facts, each under the job its line belongs to. Code adds the job, so it can't be mixed up.
+        // Returns { text, own }: text is for the writer, own is everything the person told us, for the check.
         async function _chooseLetterFacts(profile, job, posting) {
             const evidence = _letterEvidence(profile);
-            const isFact = id => evidence.lines[id] && !/^R/.test(id) && !/^gap:/i.test(evidence.lines[id]);
-            const jobOf = id => (evidence.roles[id] || {}).head || '';
             for (let attempt = 1; attempt <= 2; attempt++) {
                 try {
                     const reply = await callClaudeAPI(_letterFactsPrompt(evidence, job), `Job Description:\n${posting}`);
-                    const pieces = JSON.parse(String(reply).slice(String(reply).indexOf('['), String(reply).lastIndexOf(']') + 1)).map(p => {
-                        const lines = (Array.isArray(p.lines) ? p.lines : []).map(String).filter(isFact);
-                        const own = lines.filter(id => jobOf(id) === jobOf(lines[0]));
-                        const known = _letterFigures(own.map(id => evidence.lines[id]).join(' '));
-                        const facts = (Array.isArray(p.facts) ? p.facts : []).map(f => String(f).trim()).filter(f => f && _letterFigures(f).every(n => known.includes(n)));
-                        return { job: jobOf(lines[0]), own: own.map(id => evidence.lines[id]), facts };
-                    }).filter(p => p.own.length && p.facts.length);
-                    if (!pieces.length) throw new Error('no usable facts');
-                    const show = key => pieces.map(p => `${p.job || 'Not tied to a job'}\n${p[key].map(f => `  - ${f}`).join('\n')}`).join('\n\n');
-                    return { text: show('facts'), own: show('own') };
+                    const jobs = new Map();
+                    for (const { line, facts } of _parseJsonEntries(reply)) {
+                        const own = evidence.lines[line];
+                        if (!own || /^R/.test(line) || /^gap:/i.test(own)) continue;
+                        const known = _letterFigures(own);
+                        const good = (Array.isArray(facts) ? facts : []).map(f => String(f).trim()).filter(f => f && _letterFigures(f).every(n => known.includes(n)));
+                        const head = (evidence.roles[line] || {}).head || 'Not tied to a job';
+                        if (good.length) jobs.set(head, [...(jobs.get(head) || []), good.map(f => `  - ${f}`).join('\n')]);
+                    }
+                    if (!jobs.size) throw new Error('no usable facts');
+                    return { text: [...jobs].map(([head, work]) => `${head}\n${work.join('\n\n')}`).join('\n\n'), own: evidence.text };
                 } catch (e) {
                     console.warn(`PROD-80: choosing the letter's facts failed (attempt ${attempt} of 2)`, e);
                 }
@@ -12090,7 +12090,7 @@ BUILDING THE LETTER
 - Opening: the work closest to this job, with its result if there is one, and where it was.
 - Middle paragraphs: one piece of work each, or two that belong together.
 - Flow: connect sentences so the letter reads as one piece, not a list. Vary how they begin and how long they are, as far as the tone allows.
-- Closing: one or two sentences. Name work the letter has already described, without making it bigger, tie it to a need of this job, and thank the reader.
+- Closing: one or two sentences. Ask to discuss the work, naming it the way the list does, and thank the reader. Never say that it fits, relates directly to the role or is what the job requires.
 - Signature: a closing word, then the name, then the other contact details on one line.
 - Length: ${length} This is a guide. A shorter letter is better than a padded one.
 
@@ -12132,32 +12132,30 @@ NEVER USE THESE PHRASES (unless one is part of a name in the list): "proven trac
 Write only the letter, and nothing before the greeting or after the signature.`;
         }
 
-        // Step 3 of a cover letter: find what the writer added. sentences: the letter's sentences in order.
+        // Step 3 of a cover letter: find what the writer added. sentences: [{ id, text }]
         function _letterCheckPrompt(sentences, own) {
-            return `You are fact-checking a cover letter. The person will be asked about it in an interview, so it can't say anything about them that isn't true.
+            return `You are fact-checking a cover letter. The person will be asked about every sentence in an interview, so the letter can't say anything about them that they didn't tell us.
 
-WHAT THE PERSON TOLD US, listed under each job:
+WHAT THE PERSON TOLD US (numbered lines, listed under the job they belong to):
 ${own}
 
-THE LETTER:
-${sentences.map((s, i) => `${i + 1}. ${s}`).join('\n')}
+THE LETTER, one sentence per number:
+${sentences.map(s => `${s.id}. ${s.text}`).join('\n')}
 
-FIND each sentence that says something about the person that these lines don't: an added step, cause, reason, result, habit, belief, group of people or length of time, a bigger part than they had, or work credited to the wrong job.
+FOR EVERY SENTENCE, give:
+- "lines": the numbers of the lines it is based on. Use an empty list if it says nothing about the person's work.
+- "added": everything it says about the person or their work that those lines don't say. Look for how things were before, why or how something was done, a result, a habit or belief, who was involved, a length of time, a bigger part than they had, and work credited to the wrong job. Use "none" if there is nothing.
+- "fixed": if something was added, the sentence with the smallest change that makes it true. Change only the words that are wrong, keep the rest as written, and don't switch to the lines' wording. Use an empty string if nothing true is left, or if nothing was added.
 
-LEAVE ALONE:
-- Different wording with the same meaning. The letter is supposed to sound different from the lines.
-- Anything left out.
-- A sentence that introduces or connects work and is true of that work.
-- What the letter says about the employer or the job, and thanks. The closing can ask to talk, but it can't make the person's work sound bigger than these lines do.
+These are not additions: different words for the same thing, a detail left out, a sentence that only connects work the letter describes, and anything about the employer or the job. The closing may name only work the letter still describes, no bigger than the lines say. If it says the work fits or is what the role requires, that part is an addition. If a sentence no longer makes sense after the one before it changes, fix it too.
 
-CORRECT each one with the smallest change that makes it true. Take out or replace only the words that are wrong and keep the rest exactly as written. Don't switch to the lines' wording. If nothing true is left, use an empty string. If the next sentence no longer makes sense after your change, correct that one too.
-
-EXAMPLE, from a different person whose line is "Scheduled 14 drivers across two depots":
-  2. I handled the schedule for 14 drivers at our two depots, and routes ran on time because of it.
+EXAMPLE, from a different person whose line 2.1 is "Raised on-time routes from 70% to 95% by rebuilding the schedule for 14 drivers":
+  1. On-time routes had dropped to 70% when I took over, so I rebuilt the schedule for our 14 drivers.
+  2. That brought us to 95%.
   3. Scheduling is where I do my best work.
-ANSWER: [{"id": 2, "problem": "on-time routes are not in the lines", "fixed": "I handled the schedule for 14 drivers at our two depots."}, {"id": 3, "problem": "a belief the lines don't mention", "fixed": ""}]
+ANSWER: [{"id": 1, "lines": ["2.1"], "added": "that routes had dropped, and that the person took over", "fixed": "On-time routes were at 70%, so I rebuilt the schedule for our 14 drivers."}, {"id": 2, "lines": ["2.1"], "added": "none", "fixed": ""}, {"id": 3, "lines": [], "added": "a belief about their best work", "fixed": ""}]
 
-Return ONLY valid JSON in that format, with no code fences or notes. If every sentence is true, return []. Use no double quotes inside any value.`;
+Return ONLY valid JSON in that format, one entry for every sentence, with no code fences or notes. Use no double quotes inside any value.`;
         }
 
         // True when a correction only trims or swaps a few words, adds no number, and doesn't paste in a profile line
@@ -12176,15 +12174,21 @@ Return ONLY valid JSON in that format, with no code fences or notes. If every se
             const sentences = body.flat();
             const known = new Set(_letterFigures(`${own} ${posting}`));
             const problems = [];
-            let found = null;
-            for (let attempt = 1; sentences.length && !found && attempt <= 2; attempt++) {
+            const items = sentences.map((text, n) => ({ id: n + 1, text }));
+            const found = new Map();
+            // The second try asks only about sentences the first one left out
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                const open = items.filter(x => !found.has(x.id));
+                if (!open.length) break;
                 let timer;
                 try {
                     const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('took over 60 seconds')), 60000); });
-                    const reply = String(await Promise.race([callClaudeAPI(_letterCheckPrompt(sentences, own), 'Check this letter.'), late]));
-                    const list = JSON.parse(reply.slice(reply.indexOf('['), reply.lastIndexOf(']') + 1));
-                    if (!Array.isArray(list)) throw new Error('not a list');
-                    found = new Map(list.map(e => [parseInt(e.id, 10), e]));
+                    const reply = String(await Promise.race([callClaudeAPI(_letterCheckPrompt(open, own), 'Check this letter.'), late]));
+                    for (const e of _parseJsonEntries(reply)) {
+                        const id = parseInt(e.id, 10);
+                        if (typeof e.added === 'string' && open.some(x => x.id === id)) found.set(id, e);
+                    }
+                    if (open.some(x => !found.has(x.id))) throw new Error('some sentences were left out');
                 } catch (e) {
                     console.warn(`PROD-80: cover letter check failed (attempt ${attempt} of 2)`, e);
                 } finally {
@@ -12195,13 +12199,14 @@ Return ONLY valid JSON in that format, with no code fences or notes. If every se
             const checked = body.map(paragraph => {
                 let gone = false;
                 return paragraph.map(sentence => {
-                    const entry = found && found.get(++i);
+                    const answer = found.get(++i);
+                    const entry = answer && !/^\s*(?:none|nothing|n\/a)?[.\s]*$/i.test(answer.added) ? answer : null;
                     const stray = _letterFigures(sentence).find(f => !known.has(f));
                     let text = sentence;
                     if (entry) {
                         const fixed = removeCoverLetterDashes(String(entry.fixed || '').trim());
                         text = fixed && _letterFixHolds(fixed, sentence, own) ? fixed : '';
-                        problems.push(`"${sentence}": ${entry.problem || 'not in the profile'}`);
+                        problems.push(`"${sentence}": not in the profile: ${entry.added}`);
                     }
                     // A number that is in neither the profile nor the posting can't stay, whatever the check said
                     if (stray && _letterFigures(text).includes(stray)) {
@@ -12214,7 +12219,7 @@ Return ONLY valid JSON in that format, with no code fences or notes. If every se
                     return text;
                 }).filter(Boolean).join(' ');
             }).filter(Boolean);
-            return { letter: [...greeting, ...checked, ...signature].join('\n\n'), checked: !!found, problems };
+            return { letter: [...greeting, ...checked, ...signature].join('\n\n'), checked: items.length > 0 && found.size === items.length, problems };
         }
 
         // Shown above a letter that could not be checked, so the user knows to read it closely.
